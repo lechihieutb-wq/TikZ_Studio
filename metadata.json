@@ -1,0 +1,6 @@
+{
+  "name": "TikZ Visual Studio",
+  "description": "Trình biên tập TikZ tương tác hai chiều kết hợp bảng vẽ hình học trực quan, mã nguồn LaTeX đồng bộ thời gian thực và trợ lý AI Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

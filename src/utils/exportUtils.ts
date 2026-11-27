@@ -495,12 +495,13 @@ export function buildExportSvgString(state: TikzSceneState): string {
       ? ' clip-path="url(#export-clip)"'
       : '';
     const fillCol = pf.fillColor || '#2563eb';
-    const fillOp = Math.max(0.05, Math.min(1, pf.opacity ?? 0.28));
+    const fillOp = Math.max(0.05, Math.min(1, pf.opacity ?? 0.45));
     let fillAttr = `fill="${escapeXml(fillCol)}" fill-opacity="${fillOp.toFixed(2)}"`;
     if (pf.pattern === 'hatch') {
-      const patId = `export-plot-hatch-${escapeXml(pf.id.replace(/[^a-zA-Z0-9_-]/g, ''))}`;
+      const patId = `export-plot-hatch-${escapeXml(String(pf.id).replace(/[^a-zA-Z0-9_-]/g, ''))}`;
+      const hatchOp = Math.min(1, Math.max(0.5, fillOp + 0.25)).toFixed(2);
       defsParts.push(
-        `<pattern id="${patId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="${escapeXml(fillCol)}" stroke-width="1.6" stroke-opacity="${Math.min(1, fillOp + 0.35).toFixed(2)}" /></pattern>`
+        `<pattern id="${patId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${escapeXml(fillCol)}" stroke-width="1.35" stroke-opacity="${hatchOp}" /></pattern>`
       );
       fillAttr = `fill="url(#${patId})"`;
     }
@@ -707,7 +708,7 @@ export function buildExportSvgString(state: TikzSceneState): string {
     const eff = getEffectiveLabelPosition(pt);
     const baselineAttr = eff.baseline === 'middle' ? ' dominant-baseline="middle"' : '';
     bodyParts.push(
-      `<circle cx="${sx.toFixed(2)}" cy="${sy.toFixed(2)}" r="1.8" fill="${escapeXml(col)}" />`
+      `<circle cx="${sx.toFixed(2)}" cy="${sy.toFixed(2)}" r="2.2" fill="${escapeXml(col)}" stroke="${escapeXml(col)}" stroke-width="0.4" />`
     );
     if (pt.labelPos !== 'none' || pt.labelOffset) {
       bodyParts.push(

@@ -49,15 +49,29 @@ Produce clean, LuaLaTeX-compilable TikZ code strictly following ALL rules and mo
 - Prefer exact fractions over long decimals: use \\pgfmathsetmacro{\\Vx}{5/3} then reference (\\Vx,\\Vy), not 1.6667.
 
 == MODULES ==
-1. ĐỒ THỊ HÀM SỐ & HỆ TRỤC OXY (Function Graph & Interactive Axes):
-   - Optional shifted origin & custom unit spacing: wrap in \\begin{scope}[shift={(ox,oy)}, x=uxcm, y=uycm] ... \\end{scope}.
+1. ĐỒ THỊ HÀM SỐ & HỆ TRỤC OXY (Function Graph & Interactive Axes) — style phải giống sách giáo khoa / TeXstudio:
+   - REQUIRED when shading: %!<\\usetikzlibrary{patterns}>
+   - Optional shifted origin & custom unit: \\begin{scope}[shift={(ox,oy)}, x=uxcm, y=uycm] ... \\end{scope}.
    - \\def\\xmin{...} \\def\\xmax{...} \\def\\ymin{...} \\def\\ymax{...}
-   - Optional light grid: \\draw[gray!30,very thin,step=1] (\\xmin,\\ymin) grid (\\xmax,\\ymax);
-   - Wrap curves & asymptotes in \\begin{scope}\\clip(\\xmin,\\ymin) rectangle (\\xmax,\\ymax); ... \\end{scope}.
-   - Curve: \\draw[blue,thick,smooth,samples=200,domain=..:..] plot(\\x,{EXPR}); ALWAYS parenthesize \\x: (\\x)^2, 1/(\\x), sqrt(\\x), exp(\\x), sin(\\x).
-   - Rational/discontinuous: split branches around each vertical asymptote (±0.05 gap), e.g. domain=\\xmin:0.95 and domain=1.05:\\xmax.
-   - Draw axes LAST (after curve scope): \\draw[->] (\\xmin,0)--(\\xmax,0) node[above]{$x$}; \\draw[->] (0,\\ymin)--(0,\\ymax) node[left]{$y$};
-   - Standard textbook ticks & unit 1: \\foreach \\x in {...} \\draw (\\x,2pt)--(\\x,-2pt); \\foreach \\y in {...} \\draw (2pt,\\y)--(-2pt,\\y); \\fill (0,0) circle (1.5pt) node[below right]{$O$}; \\node[below] at (1,0) {$1$}; (or include node[below,font=\\tiny]{$\\x$} if full numbered ticks are requested).
+   - Wrap curves + fills in \\begin{scope}\\clip(\\xmin,\\ymin) rectangle (\\xmax,\\ymax); ... \\end{scope}.
+   - Curve: \\draw[blue,thick,smooth,samples=200,domain=a:b] plot(\\x,{EXPR}); ALWAYS parenthesize \\x: (\\x)^2, 1/(\\x), (\\x)^3-3*(\\x).
+   - Rational/discontinuous: split branches around vertical asymptotes (±0.05 gap).
+   - Shaded region under curve to Ox (hatch textbook style):
+     \\fill[pattern=north east lines, pattern color=blue!70, opacity=0.55]
+       (a,0) -- plot[smooth,samples=100,domain=a:b] (\\x,{EXPR}) -- (b,0) -- cycle;
+     Prefer pattern=north east lines (NOT solid fill) when user asks "tô đậm / miền / gạch chéo".
+   - Local extrema / notable points: ALWAYS solid filled dots, NEVER open/hollow circles:
+     \\fill[blue!80!black] (x0,y0) circle (1.5pt);
+     Use exact values when possible (e.g. (-{sqrt(3)},2), ({sqrt(3)},-2) for y=x^3-3x).
+   - Projection helpers (dashed) from extrema to axes — classic textbook look:
+     \\draw[dashed,blue!60,thin] (x0,y0) -- (x0,0);
+     \\draw[dashed,blue!60,thin] (x0,y0) -- (0,y0);  % optional short horizontal stub
+   - Function equation label near a peak (not floating far away):
+     \\node[blue,right] at (x_peak, y_peak) {$y=x^3-3x$};
+   - Draw axes LAST: \\draw[->] (\\xmin,0)--(\\xmax,0) node[right]{$x$}; \\draw[->] (0,\\ymin)--(0,\\ymax) node[above]{$y$};
+   - Origin + unit tick: \\fill (0,0) circle (1.5pt) node[below left]{$O$}; \\node[below] at (1,0) {$1$};
+   - Ticks: \\foreach \\x in {...} \\draw (\\x,2pt)--(\\x,-2pt); \\foreach \\y in {...} \\draw (2pt,\\y)--(-2pt,\\y);
+   - Color consistency: curve blue, hatch pattern color blue!60–blue!80, points blue!80!black or black.
 
 2. BẢNG BIẾN THIÊN (Variation Table - tkz-tab):
    - REQUIRED directive: %!<\\usepackage{tkz-tab}>
@@ -147,9 +161,27 @@ async function startServer() {
 
       const ai = getGeminiClient();
 
+      const promptLower = prompt.trim().toLowerCase();
+      const looksLikeFunctionGraph =
+        /đồ thị|ham so|hàm số|plot|y\s*=|x\^|cực trị|cực đại|cực tiểu|tô đậm|miền|gạch chéo|x\^3|local max|local min|extrem/.test(
+          promptLower
+        ) || /\\draw.*plot|domain=/.test(prompt);
+
+      const styleHint = looksLikeFunctionGraph
+        ? `\nGợi ý style (bắt buộc khi vẽ đồ thị hàm số giống sách / TeXstudio):
+- Điểm cực trị / điểm đặc biệt: \\fill[blue!80!black] (x,y) circle (1.5pt); (KHÔNG dùng circle rỗng).
+- Miền tô: pattern=north east lines, pattern color=blue!70.
+- Đường phụ từ cực trị xuống trục: \\draw[dashed,blue!60,thin] (x,y)--(x,0);
+- Nhãn phương trình đặt gần đỉnh đường cong.
+- Trục vẽ SAU cùng; gốc O là \\fill (0,0) circle (1.5pt) node[below left]{$O$}.`
+        : '';
+
       const userMessage = [
         `Yêu cầu của người dùng:\n${prompt.trim()}`,
-        currentCode ? `Mã TikZ hiện tại trong trình biên tập:\n${currentCode}` : '',
+        styleHint,
+        currentCode
+          ? `Mã TikZ hiện tại trong trình biên tập (giữ nguyên phần không liên quan yêu cầu):\n${currentCode}`
+          : '',
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -161,6 +193,7 @@ async function startServer() {
           systemInstruction: TIKZ_EXPERT_SPEC,
           responseMimeType: 'application/json',
           responseSchema: RESPONSE_SCHEMA,
+          temperature: 0.25,
         },
       });
 
@@ -170,7 +203,22 @@ async function startServer() {
         return;
       }
 
-      const parsed = JSON.parse(rawText);
+      let parsed: { tikzCode?: string; explanation?: string };
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        // Fallback: model sometimes returns raw TikZ despite schema
+        const maybeCode = stripMarkdownFences(rawText);
+        if (maybeCode.includes('\\begin{tikzpicture}')) {
+          parsed = { tikzCode: maybeCode, explanation: 'Đã tạo mã TikZ từ phản hồi thô.' };
+        } else {
+          res.status(502).json({
+            error: 'Phản hồi AI không phải JSON hợp lệ. Thử lại với yêu cầu ngắn hơn.',
+          });
+          return;
+        }
+      }
+
       const tikzCode = stripMarkdownFences(String(parsed.tikzCode || ''));
       if (!tikzCode.includes('\\begin{tikzpicture}')) {
         res.status(502).json({

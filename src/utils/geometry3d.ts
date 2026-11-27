@@ -592,6 +592,14 @@ export function scene3DToTikz(scene3D: Tikz3DScene, state2D?: TikzSceneState): s
   const { vx, vy, vz } = computeRotatedBasis2D(scene3D);
   const lines: string[] = [];
 
+  const hasPics = (state2D?.pics?.length ?? 0) > 0;
+  // angles + calc required for right-angle marks and 90° label placement
+  if (hasPics) {
+    lines.push('%!<\\usetikzlibrary{angles,quotes,calc}>');
+  } else {
+    lines.push('%!<\\usetikzlibrary{calc}>');
+  }
+
   lines.push('\\tikzset{');
   lines.push('  3dview/.style={');
   lines.push(
@@ -711,17 +719,62 @@ export function scene3DToTikz(scene3D: Tikz3DScene, state2D?: TikzSceneState): s
     }
   }
 
-  const visibleLabels = (state2D?.labels ?? []).filter((l) => !l.hidden);
+  // Angle / right-angle marks (from 2D interaction state, referencing 3D point names)
+  const pics = (state2D?.pics ?? []).filter(Boolean);
+  if (pics.length > 0) {
+    lines.push('');
+    lines.push('  % Góc vuông & cung góc');
+    for (const pic of pics) {
+      const p1 = ptMap.get(pic.p1Id);
+      const v = ptMap.get(pic.vertexId);
+      const p3 = ptMap.get(pic.p3Id);
+      if (!p1 || !v || !p3) continue;
+      if (pic.kind === 'right_angle') {
+        // Square mark at the vertex — identical placement in TeXStudio & app
+        lines.push(
+          `  \\pic[draw, angle radius=4mm] {right angle = ${p1.name}--${v.name}--${p3.name}};`
+        );
+        // 90° text sits on the angle bisector of the two legs (textbook style)
+        const lbl = pic.label?.trim() || '$90^{\\circ}$';
+        lines.push(
+          `  \\node[font=\\scriptsize] at ($($(${v.name})!0.55cm!(${p1.name})$)!0.5!($(${v.name})!0.55cm!(${p3.name})$)$) {${lbl}};`
+        );
+      } else {
+        const rMm = Math.max(3, Math.round((pic.radius ?? 0.55) * 14));
+        const lblOpt = pic.label ? `, "${pic.label}"` : '';
+        lines.push(
+          `  \\pic[draw, angle radius=${rMm}mm${lblOpt}] {angle = ${p1.name}--${v.name}--${p3.name}};`
+        );
+      }
+    }
+  }
+
+  // Free labels: ONLY keep those that are not angle-like (angles already exported via pics).
+  // Coordinates (x,y) in state2D are 2D projections — inside 3dview they would be
+  // re-interpreted as 3D (x,y,0) and land in the wrong place. Skip generic free labels
+  // that look like degree marks when a right_angle/angle pic already covers them.
+  const visibleLabels = (state2D?.labels ?? []).filter((l) => {
+    if (l.hidden) return false;
+    const t = l.text.replace(/\s/g, '');
+    const isDegreeMark = /90\^?\\?circ|90\u00b0|\\circ/i.test(t);
+    if (isDegreeMark && pics.some((p) => p.kind === 'right_angle' || p.kind === 'angle')) {
+      return false;
+    }
+    return true;
+  });
   if (visibleLabels.length > 0) {
     lines.push('');
-    lines.push('  % Nhãn & Công thức');
+    lines.push('  % Nhãn & Công thức (tọa độ giấy 2D — ngoài 3dview để không bị lệch)');
+    lines.push('  \\begin{scope}[x={(1cm,0cm)}, y={(0cm,1cm)}, z={(0cm,0cm)}]');
     for (const lbl of visibleLabels) {
       const col = hexToTikzColor(lbl.color);
       const optStr = col !== 'black' ? `[${col}]` : '';
+      // state2D label coords are already in projected paper cm (scale applied)
       lines.push(
-        `  \\node${optStr} at (${formatNum(lbl.x)}, ${formatNum(lbl.y)}) {${lbl.text}};`
+        `    \\node${optStr} at (${formatNum(lbl.x)}, ${formatNum(lbl.y)}) {${lbl.text}};`
       );
     }
+    lines.push('  \\end{scope}');
   }
 
   lines.push('\\end{tikzpicture}');

@@ -1983,6 +1983,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
             vertexId: ra.vertexId,
             p3Id: ra.p3Id,
             radius: 0.3,
+            label: '$90^{\\circ}$',
             color: '#0f172a',
           });
         });
@@ -2352,6 +2353,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                   p1Id: p.id,
                   vertexId: hPt.id,
                   p3Id: farEndId,
+                  label: '$90^{\\circ}$',
                   color: '#0f172a',
                 },
               ],
@@ -2394,6 +2396,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                   p1Id: qPt.id,
                   vertexId: p.id,
                   p3Id: farEndId,
+                  label: '$90^{\\circ}$',
                   color: '#0f172a',
                 },
               ],
@@ -2503,6 +2506,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
               p1Id: nPt.id,
               vertexId: mPt.id,
               p3Id: b.id,
+              label: '$90^{\\circ}$',
               color: '#0f172a',
             },
           ],
@@ -2589,6 +2593,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                     p1Id: a.id,
                     vertexId: v.id,
                     p3Id: c.id,
+                    label: '$90^{\\circ}$',
                     color: '#0f172a',
                   }
                 : {
@@ -4288,13 +4293,14 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
             .filter((pf) => pf.pattern === 'hatch')
             .map((pf) => {
               const fillCol = pf.fillColor || '#2563eb';
-              const strokeOp = Math.min(1, (pf.opacity ?? 0.28) + 0.35);
+              // Closer to TikZ "north east lines" density / opacity used in TeXstudio textbooks
+              const strokeOp = Math.min(1, Math.max(0.45, (pf.opacity ?? 0.45) + 0.25));
               return (
                 <pattern
                   key={`hatch_${pf.id}`}
                   id={`plot-fill-hatch-${pf.id}`}
-                  width="8"
-                  height="8"
+                  width="6"
+                  height="6"
                   patternUnits="userSpaceOnUse"
                   patternTransform="rotate(45)"
                 >
@@ -4302,9 +4308,9 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                     x1="0"
                     y1="0"
                     x2="0"
-                    y2="8"
+                    y2="6"
                     stroke={fillCol}
-                    strokeWidth={1.6}
+                    strokeWidth={1.35}
                     strokeOpacity={strokeOp}
                   />
                 </pattern>
@@ -5214,15 +5220,39 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
             const u1y = ((s1.sy - sv.sy) / len1) * sz;
             const u3x = ((s3.sx - sv.sx) / len3) * sz;
             const u3y = ((s3.sy - sv.sy) / len3) * sz;
-            const pts = `${sv.sx + u1x},${sv.sy + u1y} ${sv.sx + u1x + u3x},${sv.sy + u1y + u3y} ${sv.sx + u3x},${sv.sy + u3y}`;
+            const corner1x = sv.sx + u1x;
+            const corner1y = sv.sy + u1y;
+            const corner3x = sv.sx + u3x;
+            const corner3y = sv.sy + u3y;
+            const outerX = sv.sx + u1x + u3x;
+            const outerY = sv.sy + u1y + u3y;
+            const pts = `${corner1x},${corner1y} ${outerX},${outerY} ${corner3x},${corner3y}`;
+            // 90° text: midpoint between the two leg points, slightly outside the square
+            // (matches TeXStudio: midpoint of ($(V)!0.55cm!(P1)$) and ($(V)!0.55cm!(P3)$))
+            const lblX = (corner1x + corner3x) / 2 + (outerX - sv.sx) * 0.35;
+            const lblY = (corner1y + corner3y) / 2 + (outerY - sv.sy) * 0.35;
+            const lblText = pic.label?.trim() || '90°';
             return (
-              <polyline
-                key={pic.id}
-                points={pts}
-                fill="none"
-                stroke={pic.color || '#0f172a'}
-                strokeWidth={1.5}
-              />
+              <g key={pic.id}>
+                <polyline
+                  points={pts}
+                  fill="none"
+                  stroke={pic.color || '#0f172a'}
+                  strokeWidth={1.5}
+                />
+                <text
+                  x={lblX}
+                  y={lblY}
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fontFamily="Georgia, 'Times New Roman', serif"
+                  fontStyle="italic"
+                  fontSize={12}
+                  fill={pic.color || '#0f172a'}
+                >
+                  {formatMathPreview(lblText)}
+                </text>
+              </g>
             );
           }
 
@@ -6028,40 +6058,42 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
               data-editor-ui={pt.hidden ? 'true' : undefined}
               opacity={pt.hidden ? 0.28 : 1}
             >
-              {/* Blue editor control halo (sky for object-bound points, slate for locked points, omitted on export) */}
+              {/* Editor control halo — kept subtle so filled dots match TeXstudio textbook style */}
               <circle
                 data-editor-ui="true"
                 cx={s.sx}
                 cy={s.sy}
-                r={isSelected || isDraftActive ? 8.5 : isHovered ? 7 : 4.5}
+                r={isSelected || isDraftActive ? 7.5 : isHovered ? 6 : 3.2}
                 fill={
                   isSelected || isDraftActive
-                    ? 'rgba(37, 99, 235, 0.16)'
+                    ? 'rgba(37, 99, 235, 0.14)'
                     : isOnObjectPt
-                    ? 'rgba(2, 132, 199, 0.14)'
+                    ? 'rgba(15, 23, 42, 0.04)'
                     : pt.constraint
-                    ? 'rgba(100, 116, 139, 0.12)'
-                    : 'rgba(37, 99, 235, 0.08)'
+                    ? 'rgba(100, 116, 139, 0.08)'
+                    : 'rgba(37, 99, 235, 0.05)'
                 }
                 stroke={
                   isSelected || isDraftActive || isHovered
                     ? '#2563eb'
                     : isOnObjectPt
-                    ? 'rgba(2, 132, 199, 0.55)'
+                    ? 'rgba(15, 23, 42, 0.22)'
                     : pt.constraint
-                    ? 'rgba(100, 116, 139, 0.5)'
-                    : 'rgba(37, 99, 235, 0.35)'
+                    ? 'rgba(100, 116, 139, 0.35)'
+                    : 'rgba(37, 99, 235, 0.22)'
                 }
-                strokeWidth={isSelected || isDraftActive ? 1.5 : 0.8}
+                strokeWidth={isSelected || isDraftActive ? 1.4 : 0.6}
                 className="pointer-events-none"
               />
 
-              {/* Crisp geometric vertex dot */}
+              {/* Crisp geometric vertex dot — solid fill like TeXstudio */}
               <circle
                 cx={s.sx}
                 cy={s.sy}
-                r={2}
-                fill={isSelected ? '#2563eb' : ptColor}
+                r={isSelected || isDraftActive ? 2.6 : 2.2}
+                fill={isSelected ? '#1e3a8a' : ptColor}
+                stroke={isSelected ? '#1e3a8a' : ptColor}
+                strokeWidth={0.4}
                 className="pointer-events-none"
               />
 

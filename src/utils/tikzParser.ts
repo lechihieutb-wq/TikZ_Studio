@@ -102,15 +102,91 @@ function parseLabelPosFromOpts(optsStr: string, fallback: LabelPosition = 'above
   return fallback;
 }
 
-function parseShiftOffsetFromOpts(optsStr: string): { dx: number; dy: number } | undefined {
-  const xm = optsStr.match(/xshift\s*=\s*([-+]?\d+(?:\.\d+)?)\s*pt/i);
-  const ym = optsStr.match(/yshift\s*=\s*([-+]?\d+(?:\.\d+)?)\s*pt/i);
-  if (!xm && !ym) return undefined;
-  const xPt = xm ? parseFloat(xm[1]) : 0;
-  const yPt = ym ? parseFloat(ym[1]) : 0;
+/**
+ * Screen-pixel ↔ TikZ pt for short geometric labels (point names, O, ticks).
+ * App stores labelOffset in screen pixels (same units as getLabelOffset).
+ */
+const LABEL_PX_TO_PT = 1;
+
+/**
+ * Approx. canvas pixels per math unit at default zoom.
+ * Used to convert app pixel offsets → TikZ math-unit shifts so plot equation
+ * labels land at the same place in TeXStudio / LuaLaTeX / Overleaf as on canvas.
+ * Tuned so standard "above right" (dx=10, dy=-10) ≈ (0.28, 0.28) units.
+ */
+const LABEL_PX_PER_MATH_UNIT = 36;
+
+/**
+ * Resolve app pos/offset (screen px) into a math-unit (dx, dy) shift.
+ * TikZ y is up → screen dy is negated.
+ */
+function labelOffsetToMathShift(
+  pos: LabelPosition | undefined,
+  offset?: { dx: number; dy: number }
+): { dx: number; dy: number } {
+  const px =
+    offset && (Math.abs(offset.dx) > 0.5 || Math.abs(offset.dy) > 0.5)
+      ? offset
+      : pos && pos !== 'none'
+      ? standardLabelOffsetPx(pos)
+      : { dx: 10, dy: -10 };
   return {
-    dx: Math.round(xPt / 0.75),
-    dy: Math.round(-yPt / 0.75),
+    dx: round2(px.dx / LABEL_PX_PER_MATH_UNIT),
+    dy: round2(-px.dy / LABEL_PX_PER_MATH_UNIT),
+  };
+}
+
+/** Standard screen-pixel offsets matching geometry.getLabelOffset (keep in sync). */
+function standardLabelOffsetPx(pos: LabelPosition): { dx: number; dy: number } {
+  switch (pos) {
+    case 'above':
+      return { dx: 0, dy: -12 };
+    case 'below':
+      return { dx: 0, dy: 18 };
+    case 'left':
+      return { dx: -12, dy: 4 };
+    case 'right':
+      return { dx: 12, dy: 4 };
+    case 'above left':
+      return { dx: -10, dy: -10 };
+    case 'above right':
+      return { dx: 10, dy: -10 };
+    case 'below left':
+      return { dx: -10, dy: 15 };
+    case 'below right':
+      return { dx: 10, dy: 15 };
+    default:
+      return { dx: 0, dy: -12 };
+  }
+}
+
+function isNearStandardLabelOffset(
+  pos: LabelPosition | undefined,
+  offset?: { dx: number; dy: number }
+): boolean {
+  if (!offset) return true;
+  if (!pos || pos === 'none') return Math.hypot(offset.dx, offset.dy) < 4;
+  const std = standardLabelOffsetPx(pos);
+  return Math.hypot(offset.dx - std.dx, offset.dy - std.dy) < 6;
+}
+
+function parseShiftOffsetFromOpts(optsStr: string): { dx: number; dy: number } | undefined {
+  const xm = optsStr.match(/xshift\s*=\s*([-+]?\d+(?:\.\d+)?)\s*(pt|cm|mm|em|ex)?/i);
+  const ym = optsStr.match(/yshift\s*=\s*([-+]?\d+(?:\.\d+)?)\s*(pt|cm|mm|em|ex)?/i);
+  if (!xm && !ym) return undefined;
+  const toPx = (val: number, unit: string | undefined) => {
+    const u = (unit || 'pt').toLowerCase();
+    // Convert TikZ length → app screen-px (inverse of LABEL_PX_TO_PT for pt)
+    if (u === 'cm') return (val * 28.45276) / LABEL_PX_TO_PT;
+    if (u === 'mm') return (val * 2.845276) / LABEL_PX_TO_PT;
+    if (u === 'em' || u === 'ex') return (val * 10) / LABEL_PX_TO_PT;
+    return val / LABEL_PX_TO_PT; // pt
+  };
+  const xPt = xm ? toPx(parseFloat(xm[1]), xm[2]) : 0;
+  const yPt = ym ? toPx(parseFloat(ym[1]), ym[2]) : 0;
+  return {
+    dx: Math.round(xPt),
+    dy: Math.round(-yPt), // TikZ y up, screen y down
   };
 }
 
@@ -182,20 +258,36 @@ function parseThicknessFromOpts(optsStr: string): {
   return { thickness: 'thick' };
 }
 
+/**
+ * Emit TikZ node options so compiled output (TeXStudio / LuaLaTeX / Overleaf)
+ * matches the app canvas placement.
+ *
+ * Rules:
+ * - Prefer pure anchors (above, below left, …) when offset ≈ standard — same in every renderer.
+ * - Custom drag offset → only xshift/yshift in pt (never combine with named anchor, or labels double-shift).
+ * - Screen y is downward; TikZ yshift is upward → negate dy.
+ */
 function formatNodeOpts(
   pos: LabelPosition,
   offset?: { dx: number; dy: number },
   extra: string[] = []
 ): string {
   const opts: string[] = [];
-  if (pos && pos !== 'none') {
+  const hasOffset =
+    offset != null && (Math.abs(offset.dx) > 0.5 || Math.abs(offset.dy) > 0.5);
+
+  if (hasOffset && !isNearStandardLabelOffset(pos, offset)) {
+    const xs = formatNum(round2(offset!.dx * LABEL_PX_TO_PT));
+    const ys = formatNum(round2(-offset!.dy * LABEL_PX_TO_PT));
+    opts.push(`xshift=${xs}pt`, `yshift=${ys}pt`);
+  } else if (pos && pos !== 'none') {
     opts.push(pos);
-  }
-  if (offset && (Math.abs(offset.dx) > 0 || Math.abs(offset.dy) > 0)) {
-    const xs = formatNum(round2(offset.dx * 0.75));
-    const ys = formatNum(round2(-offset.dy * 0.75));
+  } else if (hasOffset) {
+    const xs = formatNum(round2(offset!.dx * LABEL_PX_TO_PT));
+    const ys = formatNum(round2(-offset!.dy * LABEL_PX_TO_PT));
     opts.push(`xshift=${xs}pt`, `yshift=${ys}pt`);
   }
+
   for (const ex of extra) {
     if (ex) opts.push(ex);
   }
@@ -208,13 +300,21 @@ function formatPtNodeOpts(
   colorHex?: string
 ): string {
   const opts: string[] = [];
-  if (offset) {
-    const xs = formatNum(round2(offset.dx * 0.75));
-    const ys = formatNum(round2(-offset.dy * 0.75));
+  const hasOffset =
+    offset != null && (Math.abs(offset.dx) > 0.5 || Math.abs(offset.dy) > 0.5);
+
+  if (hasOffset && !isNearStandardLabelOffset(pos, offset)) {
+    const xs = formatNum(round2(offset!.dx * LABEL_PX_TO_PT));
+    const ys = formatNum(round2(-offset!.dy * LABEL_PX_TO_PT));
     opts.push(`xshift=${xs}pt`, `yshift=${ys}pt`);
   } else if (pos && pos !== 'none') {
     opts.push(pos);
+  } else if (hasOffset) {
+    const xs = formatNum(round2(offset!.dx * LABEL_PX_TO_PT));
+    const ys = formatNum(round2(-offset!.dy * LABEL_PX_TO_PT));
+    opts.push(`xshift=${xs}pt`, `yshift=${ys}pt`);
   }
+
   const col = hexToTikzColor(colorHex || '#0f172a');
   if (col !== 'black') opts.push(col);
   return opts.length > 0 ? `[${opts.join(', ')}]` : '';
@@ -318,8 +418,12 @@ function emitPlotLine(pl: TikzPlotCurve, indent = '  '): string {
         true
       );
       if (Number.isFinite(evalX) && Number.isFinite(evalY)) {
-        const nodeOpts = formatNodeOpts(pl.label.pos, pl.label.offset, col !== 'black' ? [col] : []);
-        line += `\n${indent}\\node${nodeOpts} at (${formatNum(round2(evalX))}, ${formatNum(round2(evalY))}) {${pl.label.text}};`;
+        // Explicit math-unit shift (not TikZ named anchors) so TeXStudio matches the app
+        const sh = labelOffsetToMathShift(pl.label.pos, pl.label.offset);
+        const nx = round2(evalX + sh.dx);
+        const ny = round2(evalY + sh.dy);
+        const colOpts = col !== 'black' ? `[${col}]` : '';
+        line += `\n${indent}\\node${colOpts} at (${formatNum(nx)}, ${formatNum(ny)}) {${pl.label.text}};`;
       }
     }
     return line;
@@ -331,8 +435,12 @@ function emitPlotLine(pl: TikzPlotCurve, indent = '  '): string {
   if (pl.label && pl.label.visible !== false && pl.label.text.trim()) {
     const evalY = evalTikzMath(normalizeUserFunctionExpr(pl.expression, 'x'), { x: pl.label.atX }, true);
     if (Number.isFinite(evalY)) {
-      const nodeOpts = formatNodeOpts(pl.label.pos, pl.label.offset, col !== 'black' ? [col] : []);
-      line += `\n${indent}\\node${nodeOpts} at (${formatNum(pl.label.atX)}, ${formatNum(round2(evalY))}) {${pl.label.text}};`;
+      // Place label by shifted coordinates — identical in app canvas and TeXStudio/PDF
+      const sh = labelOffsetToMathShift(pl.label.pos, pl.label.offset);
+      const nx = round2(pl.label.atX + sh.dx);
+      const ny = round2(evalY + sh.dy);
+      const colOpts = col !== 'black' ? `[${col}]` : '';
+      line += `\n${indent}\\node${colOpts} at (${formatNum(nx)}, ${formatNum(ny)}) {${pl.label.text}};`;
     }
   }
   return line;
@@ -354,7 +462,10 @@ function emitPlotFillLine(
   const b = formatNum(Math.max(fill.xMin, fill.xMax));
   const expr1 = p1.tikzExpr || toTikzPlotExpression(p1.expression);
   const col = hexToTikzColor(fill.fillColor || '#2563eb');
-  const opStr = formatNum(Math.max(0.05, Math.min(1, fill.opacity ?? 0.28)));
+  // Default opacity tuned to textbook TeXstudio hatch look
+  const opStr = formatNum(
+    Math.max(0.05, Math.min(1, fill.opacity ?? (fill.pattern === 'hatch' ? 0.55 : 0.28)))
+  );
   const styleOpt =
     fill.pattern === 'hatch'
       ? `pattern=north east lines, pattern color=${col}, opacity=${opStr}`
@@ -742,14 +853,20 @@ export function stateToTikz(state: TikzSceneState): string {
     }
   }
 
-  // Angle & Right-Angle Pics
+  // Angle & Right-Angle Pics — same placement in app canvas and TeXStudio
   for (const pic of state.pics ?? []) {
     const p1 = ptMap.get(pic.p1Id);
     const v = ptMap.get(pic.vertexId);
     const p3 = ptMap.get(pic.p3Id);
     if (!p1 || !v || !p3) continue;
     if (pic.kind === 'right_angle') {
-      lines.push(`${innerIndent}\\pic[draw] {right angle = ${p1.name}--${v.name}--${p3.name}};`);
+      lines.push(
+        `${innerIndent}\\pic[draw, angle radius=4mm] {right angle = ${p1.name}--${v.name}--${p3.name}};`
+      );
+      const lbl = pic.label?.trim() || '$90^{\\circ}$';
+      lines.push(
+        `${innerIndent}\\node[font=\\scriptsize] at ($($(${v.name})!0.55cm!(${p1.name})$)!0.5!($(${v.name})!0.55cm!(${p3.name})$)$) {${lbl}};`
+      );
     } else {
       const rMm = Math.round((pic.radius ?? 0.55) * 14);
       const lblOpt = pic.label ? `, "${pic.label}"` : '';
@@ -1590,46 +1707,86 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
         const xy = parseCoordinateExpr(target, env, namedPts);
         if (xy) {
           const w = detectedAxes ? axesMathToWorld(detectedAxes, xy.x, xy.y) : xy;
-          // Check if this label sits right on a plotted curve
+          // Associate free nodes near a curve as plot equation labels.
+          // Tolerance is wider than before so labels exported with math-unit
+          // shifts (≈0.25–0.4) still re-attach on round-trip.
           let matchedPlotParam: number | null = null;
+          let matchedCurvePt: { x: number; y: number } | null = null;
           const matchedPlot =
             plots.length > 0 &&
             plots.find((pl) => {
               if (pl.plotType === 'parametric') {
                 let bestD = Infinity;
                 let bestT: number | undefined;
+                let bestPt: { x: number; y: number } | null = null;
                 for (const br of pl.samples) {
                   for (const pt of br) {
                     const d = Math.hypot(pt.x - xy.x, pt.y - xy.y);
                     if (d < bestD) {
                       bestD = d;
                       bestT = pt.t;
+                      bestPt = pt;
                     }
                   }
                 }
-                if (bestD < 0.22 && bestT !== undefined) {
+                if (bestD < 0.55 && bestT !== undefined && bestPt) {
                   matchedPlotParam = round2(bestT);
+                  matchedCurvePt = bestPt;
                   return true;
                 }
                 return false;
               }
-              const yVal = evalTikzMath(
+              // Cartesian: search nearby x samples for closest point on curve
+              let bestD = Infinity;
+              let bestX = xy.x;
+              let bestY = xy.y;
+              for (const br of pl.samples) {
+                for (const pt of br) {
+                  const d = Math.hypot(pt.x - xy.x, pt.y - xy.y);
+                  if (d < bestD) {
+                    bestD = d;
+                    bestX = pt.x;
+                    bestY = pt.y;
+                  }
+                }
+              }
+              // Also evaluate expression at label x
+              const yAtLabelX = evalTikzMath(
                 normalizeUserFunctionExpr(pl.expression, 'x'),
                 { x: xy.x },
                 true
               );
-              if (Number.isFinite(yVal) && Math.abs(yVal - xy.y) < 0.15) {
-                matchedPlotParam = xy.x;
+              if (Number.isFinite(yAtLabelX)) {
+                const d = Math.abs(yAtLabelX - xy.y);
+                if (d < bestD) {
+                  bestD = d;
+                  bestX = xy.x;
+                  bestY = yAtLabelX;
+                }
+              }
+              if (bestD < 0.55) {
+                matchedPlotParam = round2(bestX);
+                matchedCurvePt = { x: bestX, y: bestY };
                 return true;
               }
               return false;
             });
           if (matchedPlot && !matchedPlot.label && matchedPlotParam !== null) {
+            // Recover pixel offset from math-unit gap between node and curve point
+            let recoveredOffset = off;
+            if (!recoveredOffset && matchedCurvePt) {
+              const mdx = xy.x - matchedCurvePt.x;
+              const mdy = xy.y - matchedCurvePt.y;
+              recoveredOffset = {
+                dx: Math.round(mdx * LABEL_PX_PER_MATH_UNIT),
+                dy: Math.round(-mdy * LABEL_PX_PER_MATH_UNIT),
+              };
+            }
             matchedPlot.label = {
               text,
               atX: matchedPlotParam,
               pos: parseLabelPosFromOpts(opts, 'above right'),
-              offset: off,
+              offset: recoveredOffset,
               visible: true,
             };
           } else if (off) {

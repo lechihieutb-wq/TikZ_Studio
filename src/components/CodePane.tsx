@@ -122,16 +122,7 @@ export const CodePane: React.FC<CodePaneProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onAiParseCode}
-          disabled={isAiBusy || !code.trim()}
-          title="Dùng Gemini AI dịch đoạn mã TikZ phức tạp sang hình tương tác"
-          className="inline-flex items-center px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <span>Phân tích AI</span>
-        </button>
-      </div>
+        </div>
 
       {/* Editor Body with Line Numbers & Flash Highlight Backdrop */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden bg-white">

@@ -97,7 +97,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
   const [fillXMinInput, setFillXMinInput] = useState<string>('0');
   const [fillXMaxInput, setFillXMaxInput] = useState<string>('2');
   const [fillColor, setFillColor] = useState<string>('#2563eb');
-  const [fillOpacity, setFillOpacity] = useState<number>(0.28);
+  const [fillOpacity, setFillOpacity] = useState<number>(0.5);
   const [fillPattern, setFillPattern] = useState<PlotFillPattern>('solid');
 
   // Keep selected curve pair valid & auto-pair when a 2nd graph is added
@@ -1445,7 +1445,11 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setFillPattern('hatch')}
+                    onClick={() => {
+                      setFillPattern('hatch');
+                      // Textbook / TeXstudio hatch is more visible than solid defaults
+                      if (fillOpacity < 0.4) setFillOpacity(0.55);
+                    }}
                     className={`px-2 py-1 text-[10px] font-medium cursor-pointer transition-colors ${
                       fillPattern === 'hatch'
                         ? 'bg-blue-600 text-white'

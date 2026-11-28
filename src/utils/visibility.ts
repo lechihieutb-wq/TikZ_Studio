@@ -95,12 +95,16 @@ export function setTargetHidden(
     if (state.scene3D) {
       const segObj = state.segments.find((s) => s.id === target.id);
       if (segObj) {
+        const isDirect3D = target.id.startsWith('seg3d_');
+        const segKind = segObj.kind ?? 'segment';
         const next3D = {
           ...state.scene3D,
           edges: state.scene3D.edges.map((e) =>
             `seg3d_${e.id}` === target.id ||
-            (e.from === segObj.from && e.to === segObj.to) ||
-            (e.from === segObj.to && e.to === segObj.from)
+            (!isDirect3D &&
+              (e.kind ?? 'segment') === segKind &&
+              ((e.from === segObj.from && e.to === segObj.to) ||
+                (e.from === segObj.to && e.to === segObj.from)))
               ? { ...e, hidden }
               : e
           ),

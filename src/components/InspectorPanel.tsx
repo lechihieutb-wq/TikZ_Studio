@@ -520,12 +520,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     if (!seg) return null;
     const p1 = pointsMap.get(seg.from);
     const p2 = pointsMap.get(seg.to);
-    const edge3D = state.scene3D?.edges.find(
-      (e) =>
-        (e.from === seg.from && e.to === seg.to) ||
-        (e.from === seg.to && e.to === seg.from)
-    );
-    title = `Đoạn thẳng ${p1?.name ?? ''}${p2?.name ?? ''}`;
+    const edge3D =
+      state.scene3D?.edges.find((e) => `seg3d_${e.id}` === seg.id) ??
+      state.scene3D?.edges.find(
+        (e) =>
+          (e.kind ?? 'segment') === (seg.kind ?? 'segment') &&
+          ((e.from === seg.from && e.to === seg.to) ||
+            (e.from === seg.to && e.to === seg.from))
+      );
+    title =
+      seg.kind === 'line'
+        ? `Đường thẳng ${p1?.name ?? ''}${p2?.name ?? ''}`
+        : seg.kind === 'ray'
+        ? `Tia ${p1?.name ?? ''}${p2?.name ?? ''}`
+        : `Đoạn thẳng ${p1?.name ?? ''}${p2?.name ?? ''}`;
 
     const updateEdge3D = (patch: Partial<NonNullable<typeof edge3D>>) => {
       if (!edge3D) return;

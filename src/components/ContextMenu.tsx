@@ -753,11 +753,14 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     const p2 = pointsMap.get(seg.to);
     title = `Đoạn ${p1?.name ?? ''}${p2?.name ?? ''}`;
 
-    const edge3D = state.scene3D?.edges.find(
-      (e) =>
-        (e.from === seg.from && e.to === seg.to) ||
-        (e.from === seg.to && e.to === seg.from)
-    );
+    const edge3D =
+      state.scene3D?.edges.find((e) => `seg3d_${e.id}` === seg.id) ??
+      state.scene3D?.edges.find(
+        (e) =>
+          (e.kind ?? 'segment') === (seg.kind ?? 'segment') &&
+          ((e.from === seg.from && e.to === seg.to) ||
+            (e.from === seg.to && e.to === seg.from))
+      );
 
     const hasHalo = state.segments.some(
       (s) =>
@@ -768,9 +771,11 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
     const updateEdge3D = (updater: (e: NonNullable<typeof edge3D>) => NonNullable<typeof edge3D>) => {
       if (!state.scene3D || !edge3D) return;
+      const nextEdges = state.scene3D.edges.map((e) => (e.id === edge3D.id ? updater(e) : e));
       const next3D = {
         ...state.scene3D,
-        edges: state.scene3D.edges.map((e) => (e.id === edge3D.id ? updater(e) : e)),
+        edges: nextEdges,
+        faces: inferFacesFrom3D(state.scene3D.points, nextEdges),
       };
       onChangeState(project3DSceneTo2DState(next3D, state), true);
     };
@@ -812,23 +817,42 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     body = (
       <div className="p-3 flex flex-col gap-2.5">
         {edge3D && state.scene3D ? (
-          <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
-            <span>Hiển thị trong 3D</span>
-            <select
-              value={edge3D.visibilityMode}
-              onChange={(e) =>
-                updateEdge3D((ed) => ({
-                  ...ed,
-                  visibilityMode: e.target.value as 'auto' | 'solid' | 'dashed',
-                }))
-              }
-              className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
-            >
-              <option value="auto">Tự động</option>
-              <option value="solid">Nét liền</option>
-              <option value="dashed">Nét đứt</option>
-            </select>
-          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+              <span>Hiển thị trong 3D</span>
+              <select
+                value={edge3D.visibilityMode}
+                onChange={(e) =>
+                  updateEdge3D((ed) => ({
+                    ...ed,
+                    visibilityMode: e.target.value as 'auto' | 'solid' | 'dashed',
+                  }))
+                }
+                className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+              >
+                <option value="auto">Tự động</option>
+                <option value="solid">Nét liền</option>
+                <option value="dashed">Nét đứt</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+              <span>Dạng đường</span>
+              <select
+                value={edge3D.kind ?? 'segment'}
+                onChange={(e) =>
+                  updateEdge3D((ed) => ({
+                    ...ed,
+                    kind: e.target.value as SegmentKind,
+                  }))
+                }
+                className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+              >
+                <option value="segment">Đoạn thẳng</option>
+                <option value="ray">Tia</option>
+                <option value="line">Đường thẳng</option>
+              </select>
+            </label>
+          </div>
         ) : (
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">

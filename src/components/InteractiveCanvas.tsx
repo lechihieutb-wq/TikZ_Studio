@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Eye, EyeOff, GripHorizontal, LineChart, Maximize2, RotateCw, Shapes, ZoomIn, ZoomOut } from 'lucide-react';
+import { Eye, EyeOff, GripHorizontal } from 'lucide-react';
 import {
   DrawingTool,
   LabelFontFamily,
@@ -142,6 +142,8 @@ interface InteractiveCanvasProps {
   is3DMode: boolean;
   isPlotMode?: boolean;
   panel2DOpenNonce?: number;
+  panel3DOpenNonce?: number;
+  plotPanelOpenNonce?: number;
   onSpawn3DPreset?: (key: SolidPreset3DKey) => void;
   onJumpToCode?: (target: SelectableTarget, subPart?: JumpSubPart) => void;
 }
@@ -164,6 +166,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
   is3DMode,
   isPlotMode = false,
   panel2DOpenNonce = 0,
+  panel3DOpenNonce = 0,
+  plotPanelOpenNonce = 0,
   onSpawn3DPreset,
   onJumpToCode,
 }) => {
@@ -449,7 +453,13 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     if (is3DMode) {
       setIsPanel3DOpen(true);
     }
-  }, [is3DMode]);
+  }, [is3DMode, panel3DOpenNonce]);
+
+  useEffect(() => {
+    if (!is3DMode && isPlotMode && activeTool === 'plot') {
+      setIsPlotPanelOpen(true);
+    }
+  }, [is3DMode, isPlotMode, activeTool, plotPanelOpenNonce]);
 
   useEffect(() => {
     if (!is3DMode && !isPlotMode) {
@@ -1022,18 +1032,19 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     const plotIds = new Set(targets.filter((t) => t.type === 'plot').map((t) => t.id));
 
     if (state.scene3D) {
-      const removedEdgeEndpoints = new Set(
+      const removedNonDirectEndpoints = new Set(
         state.segments
-          .filter((s) => segIds.has(s.id))
-          .map((s) => `${s.from}:${s.to}`)
+          .filter((s) => segIds.has(s.id) && !s.id.startsWith('seg3d_'))
+          .map((s) => `${s.from}:${s.to}:${s.kind ?? 'segment'}`)
       );
       const nextPoints3D = state.scene3D.points.filter((p) => !ptIds.has(p.id));
       const nextEdges3D = state.scene3D.edges.filter((e) => {
         if (ptIds.has(e.from) || ptIds.has(e.to)) return false;
         if (segIds.has(`seg3d_${e.id}`)) return false;
+        const ek = e.kind ?? 'segment';
         if (
-          removedEdgeEndpoints.has(`${e.from}:${e.to}`) ||
-          removedEdgeEndpoints.has(`${e.to}:${e.from}`)
+          removedNonDirectEndpoints.has(`${e.from}:${e.to}:${ek}`) ||
+          removedNonDirectEndpoints.has(`${e.to}:${e.from}:${ek}`)
         ) {
           return false;
         }
@@ -1900,32 +1911,53 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         const fromId = draftPointIds[0];
         if (fromId !== targetPointId) {
           if (is3DMode && workingState.scene3D) {
-            const exists = workingState.scene3D.edges.some(
-              (ed) =>
+            const desiredKind =
+              activeTool === 'line'
+                ? 'line'
+                : activeTool === 'ray'
+                ? 'ray'
+                : 'segment';
+            const exists = workingState.scene3D.edges.some((ed) => {
+              const edKind = ed.kind ?? 'segment';
+              if (edKind !== desiredKind) return false;
+              if (desiredKind === 'ray') {
+                return ed.from === fromId && ed.to === targetPointId;
+              }
+              return (
                 (ed.from === fromId && ed.to === targetPointId) ||
                 (ed.from === targetPointId && ed.to === fromId)
-            );
+              );
+            });
             if (!exists) {
               const newEdgeId = `e_${Date.now()}`;
               const newEdge: Tikz3DEdge = {
                 id: newEdgeId,
                 from: fromId,
                 to: targetPointId,
-                visibilityMode: activeTool === 'segment_dashed' ? 'dashed' : 'auto',
+                visibilityMode:
+                  desiredKind !== 'segment'
+                    ? 'solid'
+                    : activeTool === 'segment_dashed'
+                    ? 'dashed'
+                    : 'auto',
                 color:
                   activeTool === 'segment_dashed'
                     ? '#dc2626'
-                    : activeTool === 'vector'
+                    : activeTool === 'vector' || activeTool === 'line' || activeTool === 'ray'
                     ? '#2563eb'
                     : '#0f172a',
                 arrow: activeTool === 'vector' ? '->' : 'none',
                 thickness: 'thick',
+                kind: desiredKind,
               };
               const nextEdges3D = [...workingState.scene3D.edges, newEdge];
               const next3D = {
                 ...workingState.scene3D,
                 edges: nextEdges3D,
-                faces: inferFacesFrom3D(workingState.scene3D.points, nextEdges3D),
+                faces:
+                  desiredKind === 'segment'
+                    ? inferFacesFrom3D(workingState.scene3D.points, nextEdges3D)
+                    : workingState.scene3D.faces,
               };
               const projected = project3DSceneTo2DState(next3D, workingState);
               onChangeState(projected);
@@ -6650,229 +6682,163 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       </svg>
 
       {/* 3D Spatial Mode HUD */}
-      {is3DMode && state.scene3D && (
-        isPanel3DOpen ? (
-          <Panel3D
-            scene3D={state.scene3D}
-            placeZ={placeZ}
-            onChangePlaceZ={setPlaceZ}
-            onOrbitChange={(yawDeg, pitchDeg, recordHistory = false) => {
-              if (!state.scene3D) return;
-              const next3D = { ...state.scene3D, yawDeg, pitchDeg };
-              onChangeState(project3DSceneTo2DState(next3D, state), recordHistory);
-            }}
-            onResetOrbit={() => {
-              if (!state.scene3D) return;
-              const next3D = { ...state.scene3D, yawDeg: 0, pitchDeg: 0 };
-              onChangeState(project3DSceneTo2DState(next3D, state), true);
-            }}
-            onSpawnPreset={(key) => {
-              onSpawn3DPreset?.(key);
-            }}
-            onClose={() => setIsPanel3DOpen(false)}
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => setIsPanel3DOpen(true)}
-            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer"
-          >
-            <Box className="w-3.5 h-3.5 text-blue-600" />
-            <span>Mở bảng 3D</span>
-          </button>
-        )
+      {is3DMode && state.scene3D && isPanel3DOpen && (
+        <Panel3D
+          scene3D={state.scene3D}
+          placeZ={placeZ}
+          onChangePlaceZ={setPlaceZ}
+          onOrbitChange={(yawDeg, pitchDeg, recordHistory = false) => {
+            if (!state.scene3D) return;
+            const next3D = { ...state.scene3D, yawDeg, pitchDeg };
+            onChangeState(project3DSceneTo2DState(next3D, state), recordHistory);
+          }}
+          onResetOrbit={() => {
+            if (!state.scene3D) return;
+            const next3D = { ...state.scene3D, yawDeg: 0, pitchDeg: 0 };
+            onChangeState(project3DSceneTo2DState(next3D, state), true);
+          }}
+          onSpawnPreset={(key) => {
+            onSpawn3DPreset?.(key);
+          }}
+          onClose={() => setIsPanel3DOpen(false)}
+        />
       )}
 
       {/* Transform Controls Overlay (2D Mode) */}
-      {!is3DMode && activeTool === 'transform' && (
-        isTransformPanelOpen ? (
-          <TransformPanel
-            state={state}
-            angleDeg={transformAngle}
-            translateX={transformDx}
-            translateY={transformDy}
-            mode={transformMode}
-            onChangeMode={(nextMode) => {
-              setTransformMode(nextMode);
-              if (nextMode === 'bake') {
-                setTransformBase(state);
-                setTransformAngle(0);
-                setTransformDx(0);
-                setTransformDy(0);
-                onChangeState(
-                  {
-                    ...state,
-                    transform: {
-                      mode: 'bake',
-                      rotateDeg: 0,
-                      translateX: 0,
-                      translateY: 0,
-                      pivotX: centroid.x,
-                      pivotY: centroid.y,
-                    },
-                  },
-                  false
-                );
-              } else {
-                applyTransformValues(transformAngle, transformDx, transformDy, 'scope');
-              }
-            }}
-            onChangeAngle={(deg) => {
-              setTransformAngle(deg);
-              applyTransformValues(deg, transformDx, transformDy, transformMode);
-            }}
-            onChangeTranslate={(dx, dy) => {
-              setTransformDx(dx);
-              setTransformDy(dy);
-              applyTransformValues(transformAngle, dx, dy, transformMode);
-            }}
-            onCommitBake={() => {
-              if (transformMode === 'scope') {
-                applyTransformValues(transformAngle, transformDx, transformDy, 'scope', true);
-              } else {
-                setTransformBase(state);
-                setTransformAngle(0);
-                setTransformDx(0);
-                setTransformDy(0);
-                onChangeState(
-                  {
-                    ...state,
-                    transform: {
-                      mode: 'bake',
-                      rotateDeg: 0,
-                      translateX: 0,
-                      translateY: 0,
-                      pivotX: centroid.x,
-                      pivotY: centroid.y,
-                    },
-                  },
-                  true
-                );
-              }
-            }}
-            onResetTransform={() => {
-              if (transformBase) {
-                onChangeState(
-                  {
-                    ...transformBase,
-                    transform: {
-                      mode: transformMode,
-                      rotateDeg: 0,
-                      translateX: 0,
-                      translateY: 0,
-                      pivotX: centroid.x,
-                      pivotY: centroid.y,
-                    },
-                  },
-                  false
-                );
-              }
+      {!is3DMode && activeTool === 'transform' && isTransformPanelOpen && (
+        <TransformPanel
+          state={state}
+          angleDeg={transformAngle}
+          translateX={transformDx}
+          translateY={transformDy}
+          mode={transformMode}
+          onChangeMode={(nextMode) => {
+            setTransformMode(nextMode);
+            if (nextMode === 'bake') {
+              setTransformBase(state);
               setTransformAngle(0);
               setTransformDx(0);
               setTransformDy(0);
-            }}
-            onClose={() => {
-              setIsTransformPanelOpen(false);
-              if (activeTool === 'transform') onSelectTool('select');
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => setIsTransformPanelOpen(true)}
-            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer"
-          >
-            <RotateCw className="w-3.5 h-3.5 text-blue-600" />
-            <span>Mở bảng xoay</span>
-          </button>
-        )
+              onChangeState(
+                {
+                  ...state,
+                  transform: {
+                    mode: 'bake',
+                    rotateDeg: 0,
+                    translateX: 0,
+                    translateY: 0,
+                    pivotX: centroid.x,
+                    pivotY: centroid.y,
+                  },
+                },
+                false
+              );
+            } else {
+              applyTransformValues(transformAngle, transformDx, transformDy, 'scope');
+            }
+          }}
+          onChangeAngle={(deg) => {
+            setTransformAngle(deg);
+            applyTransformValues(deg, transformDx, transformDy, transformMode);
+          }}
+          onChangeTranslate={(dx, dy) => {
+            setTransformDx(dx);
+            setTransformDy(dy);
+            applyTransformValues(transformAngle, dx, dy, transformMode);
+          }}
+          onCommitBake={() => {
+            if (transformMode === 'scope') {
+              applyTransformValues(transformAngle, transformDx, transformDy, 'scope', true);
+            } else {
+              setTransformBase(state);
+              setTransformAngle(0);
+              setTransformDx(0);
+              setTransformDy(0);
+              onChangeState(
+                {
+                  ...state,
+                  transform: {
+                    mode: 'bake',
+                    rotateDeg: 0,
+                    translateX: 0,
+                    translateY: 0,
+                    pivotX: centroid.x,
+                    pivotY: centroid.y,
+                  },
+                },
+                true
+              );
+            }
+          }}
+          onResetTransform={() => {
+            if (transformBase) {
+              onChangeState(
+                {
+                  ...transformBase,
+                  transform: {
+                    mode: transformMode,
+                    rotateDeg: 0,
+                    translateX: 0,
+                    translateY: 0,
+                    pivotX: centroid.x,
+                    pivotY: centroid.y,
+                  },
+                },
+                false
+              );
+            }
+            setTransformAngle(0);
+            setTransformDx(0);
+            setTransformDy(0);
+          }}
+          onClose={() => {
+            setIsTransformPanelOpen(false);
+            if (activeTool === 'transform') onSelectTool('select');
+          }}
+        />
       )}
 
       {/* Function Plot Panel Overlay (2D / Plot Mode) */}
-      {!is3DMode && (activeTool === 'plot' || isPlotMode) && (
-        activeTool === 'plot' && isPlotPanelOpen ? (
-          <FunctionPlotPanel
-            state={state}
-            onChangeState={onChangeState}
-            editingPlotId={editingPlotId}
-            onChangeEditingPlotId={setEditingPlotId}
-            onStartPlotPointPerp={() => {
-              setIsPlotPanelOpen(false);
-              onSelectTool('plot_point_perp');
-            }}
-            onClose={() => {
-              setEditingPlotId(null);
-              setIsPlotPanelOpen(false);
-              if (activeTool === 'plot') onSelectTool('select');
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setEditingPlotId(null);
-              onSelectTool('plot');
-              setIsPlotPanelOpen(true);
-            }}
-            className={`absolute ${
-              toolHint && activeTool !== 'transform' ? 'top-14' : 'top-3'
-            } left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer`}
-          >
-            <LineChart className="w-3.5 h-3.5 text-blue-600" />
-            <span>Mở bảng đồ thị</span>
-          </button>
-        )
+      {!is3DMode && (activeTool === 'plot' || isPlotMode) && activeTool === 'plot' && isPlotPanelOpen && (
+        <FunctionPlotPanel
+          state={state}
+          onChangeState={onChangeState}
+          editingPlotId={editingPlotId}
+          onChangeEditingPlotId={setEditingPlotId}
+          onStartPlotPointPerp={() => {
+            setIsPlotPanelOpen(false);
+            onSelectTool('plot_point_perp');
+          }}
+          onClose={() => {
+            setEditingPlotId(null);
+            setIsPlotPanelOpen(false);
+            if (activeTool === 'plot') onSelectTool('select');
+          }}
+        />
       )}
 
       {/* Inequality solution-region panel */}
-      {!is3DMode && activeTool === 'inequality' && (
-        isIneqPanelOpen ? (
-          <InequalityPanel
-            state={state}
-            onChangeState={onChangeState}
-            editingId={editingIneqId}
-            onChangeEditingId={setEditingIneqId}
-            onClose={() => {
-              setEditingIneqId(null);
-              setIsIneqPanelOpen(false);
-              onSelectTool('select');
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setIsIneqPanelOpen(true);
-              onSelectTool('inequality');
-            }}
-            className={`absolute ${
-              toolHint ? 'top-14' : 'top-3'
-            } left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer`}
-          >
-            <Shapes className="w-3.5 h-3.5 text-blue-600" />
-            <span>Mở bảng miền nghiệm BPT</span>
-          </button>
-        )
+      {!is3DMode && activeTool === 'inequality' && isIneqPanelOpen && (
+        <InequalityPanel
+          state={state}
+          onChangeState={onChangeState}
+          editingId={editingIneqId}
+          onChangeEditingId={setEditingIneqId}
+          onClose={() => {
+            setEditingIneqId(null);
+            setIsIneqPanelOpen(false);
+            onSelectTool('select');
+          }}
+        />
       )}
 
       {/* 2D Basic Shapes Overlay (2D Phẳng Mode) */}
-      {!is3DMode && !isPlotMode && activeTool !== 'transform' && activeTool !== 'plot' && (
-        isPanel2DOpen ? (
-          <Panel2D
-            activeTool={activeTool}
-            onSelectTool={onSelectTool}
-            onClose={() => setIsPanel2DOpen(false)}
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => setIsPanel2DOpen(true)}
-            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer"
-          >
-            <Shapes className="w-3.5 h-3.5 text-blue-600" />
-            <span>Mở hình cơ bản 2D</span>
-          </button>
-        )
+      {!is3DMode && !isPlotMode && activeTool !== 'transform' && activeTool !== 'plot' && isPanel2DOpen && (
+        <Panel2D
+          activeTool={activeTool}
+          onSelectTool={onSelectTool}
+          onClose={() => setIsPanel2DOpen(false)}
+        />
       )}
 
       {/* Active Tool Guidance / Close Polygon CTA / Measure Mode Switcher */}
@@ -6883,8 +6849,6 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
               ? 'bottom-4 right-3'
               : !isPlotMode && isPanel2DOpen
               ? 'top-3 left-3 md:left-[296px]'
-              : !isPlotMode && !isPanel2DOpen
-              ? 'top-14 left-3'
               : 'top-3 left-3'
           } flex items-center gap-2.5 bg-white/95 backdrop-blur-sm border ${
             toolNotice ? 'border-amber-300 text-amber-800' : 'border-slate-200 text-slate-700'
@@ -7692,49 +7656,6 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
           </form>
         );
       })()}
-
-      {/* Top-Right Zoom & Coordinates Readout */}
-      <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10">
-        <div className="px-2.5 py-1 bg-white/90 backdrop-blur-sm border border-slate-200 rounded-lg text-[11px] font-mono tabular-nums text-slate-600 shadow-xs">
-          ({formatNum(cursorWorld.x)}, {formatNum(cursorWorld.y)})
-        </div>
-
-        <div className="flex items-center bg-white/90 backdrop-blur-sm border border-slate-200 rounded-lg shadow-xs overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(20, z / 1.2))}
-            title="Thu nhỏ"
-            aria-label="Thu nhỏ"
-            className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <span className="px-1.5 text-[11px] font-mono tabular-nums text-slate-700 border-x border-slate-200">
-            {Math.round((zoom / 64) * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(180, z * 1.2))}
-            title="Phóng to"
-            aria-label="Phóng to"
-            className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setZoom(64);
-              setPan({ x: 0, y: 0 });
-            }}
-            title="Đặt lại góc nhìn"
-            aria-label="Đặt lại góc nhìn"
-            className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 border-l border-slate-200 cursor-pointer"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
 
       {/* Selected Object Inspector Panel (opened on right-click, closed on left-click/Close) */}
       {(activeSelectedTargets.length > 0 || selection) && isInspectorOpen && (

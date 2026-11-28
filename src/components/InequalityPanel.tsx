@@ -238,7 +238,7 @@ export const InequalityPanel: React.FC<InequalityPanelProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-        <p className="sticky top-0 z-10 -mx-3 px-3 py-1.5 text-[11px] font-bold text-red-600 leading-snug bg-white border-b border-red-100">
+        <p className="sticky top-0 z-10 -mx-3 -mt-3 px-3 py-1.5 text-[11px] font-bold text-red-600 leading-snug bg-white border-b border-red-100">
           ax + by + c ≥ 0 (hoặc ≤, &gt;, &lt;). Mặc định gạch bỏ miền không nghiệm (SGK).
         </p>
 

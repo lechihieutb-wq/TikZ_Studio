@@ -368,6 +368,7 @@ export interface Tikz3DEdge {
   color: string;
   arrow?: SegmentArrow;
   thickness?: SegmentThickness;
+  kind?: SegmentKind;
   hidden?: boolean;
 }
 

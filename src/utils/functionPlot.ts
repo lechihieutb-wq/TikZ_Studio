@@ -168,6 +168,8 @@ export function sampleFunctionPlot(
   tikzExpr: string;
   branches: { x: number; y: number }[][];
   verticalAsymptotes: number[];
+  horizontalAsymptotes: number[];
+  obliqueAsymptotes: { m: number; q: number }[];
   error?: string;
 } {
   const normExpr = normalizeUserFunctionExpr(exprRaw, 'x');
@@ -200,7 +202,10 @@ export function sampleFunctionPlot(
       return {
         normExpr,
         tikzExpr: '',
-        branches: [], verticalAsymptotes: [],
+        branches: [],
+        verticalAsymptotes: [],
+        horizontalAsymptotes: [],
+        obliqueAsymptotes: [],
         error: `Biểu thức chứa ký tự/hàm chưa hỗ trợ: "${stripped}"`,
       };
     }

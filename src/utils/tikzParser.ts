@@ -1347,6 +1347,62 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
     const color = parseColorFromOpts(opts, '#0f172a');
     const arrow = parseArrowFromOpts(opts);
 
+    // 1) Extended 3D line: ($(A)!-t!(B)$) -- ($(A)!t2!(B)$)
+    const extLineM = body
+      .trim()
+      .match(
+        /^\(\s*\$\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)!\s*-[0-9.]+\s*!\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\$\s*\)\s*--\s*\(\s*\$\(\s*\1\s*\)!\s*[0-9.]+\s*!\(\s*\2\s*\)\$\s*\)$/
+      );
+    if (extLineM) {
+      const p1 = ptByName.get(extLineM[1]);
+      const p2 = ptByName.get(extLineM[2]);
+      if (p1 && p2) {
+        const key = `${[p1.id, p2.id].sort().join('|')}|line`;
+        if (!seenEdges.has(key)) {
+          seenEdges.add(key);
+          edges.push({
+            id: `e_${eIdx++}`,
+            from: p1.id,
+            to: p2.id,
+            visibilityMode: style === 'dashed' ? 'dashed' : 'solid',
+            color,
+            arrow,
+            thickness,
+            kind: 'line',
+          });
+        }
+      }
+      continue;
+    }
+
+    // 2) Extended 3D ray: (A) -- ($(A)!t2!(B)$)
+    const extRayM = body
+      .trim()
+      .match(
+        /^\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*--\s*\(\s*\$\(\s*\1\s*\)!\s*[0-9.]+\s*!\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\$\s*\)$/
+      );
+    if (extRayM) {
+      const p1 = ptByName.get(extRayM[1]);
+      const p2 = ptByName.get(extRayM[2]);
+      if (p1 && p2) {
+        const key = `${p1.id}|${p2.id}|ray`;
+        if (!seenEdges.has(key)) {
+          seenEdges.add(key);
+          edges.push({
+            id: `e_${eIdx++}`,
+            from: p1.id,
+            to: p2.id,
+            visibilityMode: style === 'dashed' ? 'dashed' : 'solid',
+            color,
+            arrow,
+            thickness,
+            kind: 'ray',
+          });
+        }
+      }
+      continue;
+    }
+
     // Extract all point-name chains: (A)--(B)--(C)  and also juxtaposed (A)--(B) (C)--(D)
     // Find sequences of (Name) connected by --
     const chainRegex = /\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)(?:\s*--\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\))+/g;
@@ -1366,7 +1422,7 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
         const p1 = ptByName.get(n1);
         const p2 = ptByName.get(n2);
         if (!p1 || !p2) continue;
-        const key = [p1.id, p2.id].sort().join('|');
+        const key = `${[p1.id, p2.id].sort().join('|')}|segment`;
         if (seenEdges.has(key)) continue;
         seenEdges.add(key);
         edges.push({
@@ -1377,6 +1433,7 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
           color,
           arrow,
           thickness,
+          kind: 'segment',
         });
       }
     }

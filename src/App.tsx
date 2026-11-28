@@ -82,6 +82,8 @@ export default function App() {
   const [codeJumpTarget, setCodeJumpTarget] = useState<CodeJumpTarget | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('2d');
   const [panel2DOpenNonce, setPanel2DOpenNonce] = useState<number>(0);
+  const [panel3DOpenNonce, setPanel3DOpenNonce] = useState<number>(0);
+  const [plotPanelOpenNonce, setPlotPanelOpenNonce] = useState<number>(0);
   const is3DMode = workspaceMode === '3d';
   const showAxes =
     (sceneState.axes?.length ?? 0) > 0 &&
@@ -577,7 +579,10 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => handleToggle3DMode(true)}
+            onClick={() => {
+              handleToggle3DMode(true);
+              setPanel3DOpenNonce((n) => n + 1);
+            }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               workspaceMode === '3d'
                 ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
@@ -590,7 +595,10 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => handleEnterPlotMode(false)}
+            onClick={() => {
+              handleEnterPlotMode(false);
+              setPlotPanelOpenNonce((n) => n + 1);
+            }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               workspaceMode === 'plot'
                 ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
@@ -704,6 +712,8 @@ export default function App() {
             is3DMode={is3DMode}
             isPlotMode={workspaceMode === 'plot'}
             panel2DOpenNonce={panel2DOpenNonce}
+            panel3DOpenNonce={panel3DOpenNonce}
+            plotPanelOpenNonce={plotPanelOpenNonce}
             onSpawn3DPreset={handleSpawn3DPreset}
             onJumpToCode={handleJumpToCode}
           />

@@ -1133,6 +1133,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     domainMin: round2(dMin),
                     domainMax: round2(dMax),
                     samples: res.branches,
+                    verticalAsymptotes: res.verticalAsymptotes ?? [],
+                    horizontalAsymptotes: res.horizontalAsymptotes ?? [],
+                    obliqueAsymptotes: res.obliqueAsymptotes ?? [],
                   }
               : item
           ),

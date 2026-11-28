@@ -76,6 +76,19 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
   const [ymaxInput, setYmaxInput] = useState<string>(
     String(activeAxes?.yMax ?? state.clipRect?.y2 ?? 4)
   );
+  // Axes frame bounds (independent of plot segment domain)
+  const [axXMinInput, setAxXMinInput] = useState<string>(
+    String(activeAxes?.xMin ?? state.clipRect?.x1 ?? -4)
+  );
+  const [axXMaxInput, setAxXMaxInput] = useState<string>(
+    String(activeAxes?.xMax ?? state.clipRect?.x2 ?? 4.5)
+  );
+  const [axYMinInput, setAxYMinInput] = useState<string>(
+    String(activeAxes?.yMin ?? state.clipRect?.y1 ?? -1.8)
+  );
+  const [axYMaxInput, setAxYMaxInput] = useState<string>(
+    String(activeAxes?.yMax ?? state.clipRect?.y2 ?? 4)
+  );
   const [color, setColor] = useState<string>('#2563eb');
   const [style, setStyle] = useState<SegmentStyle>('solid');
   const [clipToBox, setClipToBox] = useState<boolean>(true);
@@ -191,11 +204,17 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
   };
 
   useEffect(() => {
-    if (activeAxes && !editingPlot) {
-      setXminInput(String(activeAxes.xMin));
-      setXmaxInput(String(activeAxes.xMax));
-      setYminInput(String(activeAxes.yMin));
-      setYmaxInput(String(activeAxes.yMax));
+    if (activeAxes) {
+      setAxXMinInput(String(activeAxes.xMin));
+      setAxXMaxInput(String(activeAxes.xMax));
+      setAxYMinInput(String(activeAxes.yMin));
+      setAxYMaxInput(String(activeAxes.yMax));
+      if (!editingPlot) {
+        setXminInput(String(activeAxes.xMin));
+        setXmaxInput(String(activeAxes.xMax));
+        setYminInput(String(activeAxes.yMin));
+        setYmaxInput(String(activeAxes.yMax));
+      }
     }
   }, [activeAxes?.xMin, activeAxes?.xMax, activeAxes?.yMin, activeAxes?.yMax, editingPlot]);
 
@@ -263,6 +282,42 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
       }),
       true
     );
+  };
+
+  /** Apply user-entered axes frame (x/y min–max). Creates Oxy if missing. */
+  const applyAxesFrame = () => {
+    const xMin = parsePlotDomainBound(axXMinInput);
+    const xMax = parsePlotDomainBound(axXMaxInput);
+    const yMin = parsePlotDomainBound(axYMinInput);
+    const yMax = parsePlotDomainBound(axYMaxInput);
+    if (!Number.isFinite(xMin) || !Number.isFinite(xMax) || xMin >= xMax) {
+      setErrorMsg('Trục x không hợp lệ (cần x min < x max, vd: -5 → 5).');
+      return;
+    }
+    if (!Number.isFinite(yMin) || !Number.isFinite(yMax) || yMin >= yMax) {
+      setErrorMsg('Trục y không hợp lệ (cần y min < y max, vd: -4 → 4).');
+      return;
+    }
+    setErrorMsg(null);
+    let nextState = ensureOxyAxesInState(state, xMin, xMax, yMin, yMax);
+    if (nextState.axes && nextState.axes.length > 0) {
+      nextState = {
+        ...nextState,
+        axes: nextState.axes.map((a, i) =>
+          i === 0
+            ? {
+                ...a,
+                xMin: round2(xMin),
+                xMax: round2(xMax),
+                yMin: round2(yMin),
+                yMax: round2(yMax),
+              }
+            : a
+        ),
+      };
+    }
+    onChangeState(recomputeConstraints(nextState), true);
+    showAppliedFeedback();
   };
 
   const switchPlotMode = (nextMode: 'cartesian' | 'parametric') => {
@@ -379,6 +434,9 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
         domainMin: round2(xmin),
         domainMax: round2(xmax),
         samples: res.branches,
+        verticalAsymptotes: res.verticalAsymptotes ?? [],
+        horizontalAsymptotes: res.horizontalAsymptotes ?? [],
+        obliqueAsymptotes: res.obliqueAsymptotes ?? [],
         color,
         style,
         lineWidthPt: existing?.lineWidthPt,
@@ -398,18 +456,18 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
   };
 
   const commitFormSubmit = (forceCreateNew = false) => {
-    const xmin = parseFloat(xminInput);
-    const xmax = parseFloat(xmaxInput);
-    const ymin = parseFloat(yminInput);
-    const ymax = parseFloat(ymaxInput);
+    const xmin = parsePlotDomainBound(xminInput);
+    const xmax = parsePlotDomainBound(xmaxInput);
+    const ymin = parsePlotDomainBound(yminInput);
+    const ymax = parsePlotDomainBound(ymaxInput);
 
-    if (Number.isNaN(xmin) || Number.isNaN(xmax) || xmin >= xmax) {
-      setErrorMsg('Miền x không hợp lệ (cần xmin < xmax).');
+    if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmin >= xmax) {
+      setErrorMsg('Đoạn x không hợp lệ (cần x đầu < x cuối, vd: 1 → 2).');
       return;
     }
 
-    if (clipToBox && (Number.isNaN(ymin) || Number.isNaN(ymax) || ymin >= ymax)) {
-      setErrorMsg('Miền y không hợp lệ (cần ymin < ymax).');
+    if (clipToBox && (!Number.isFinite(ymin) || !Number.isFinite(ymax) || ymin >= ymax)) {
+      setErrorMsg('Giới hạn y không hợp lệ (cần ymin < ymax).');
       return;
     }
 
@@ -429,19 +487,29 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
       nextState = ensureOxyAxesInState(nextState, xmin, xmax, ymin, ymax);
       if (nextState.axes && nextState.axes.length > 0) {
         const axToUpdateId = targetExisting?.axesId ?? nextState.axes[0].id;
+        const hadAxes = Boolean(state.axes?.some((a) => a.id === axToUpdateId));
         nextState = {
           ...nextState,
-          axes: nextState.axes.map((a) =>
-            a.id === axToUpdateId
-              ? {
-                  ...a,
-                  xMin: round2(xmin),
-                  xMax: round2(xmax),
-                  yMin: round2(ymin),
-                  yMax: round2(ymax),
-                }
-              : a
-          ),
+          axes: nextState.axes.map((a) => {
+            if (a.id !== axToUpdateId) return a;
+            // New axes: size to the plot segment. Existing axes: expand only if needed so a restricted segment (e.g. 1→2) does not shrink the view.
+            if (!hadAxes) {
+              return {
+                ...a,
+                xMin: round2(xmin),
+                xMax: round2(xmax),
+                yMin: round2(ymin),
+                yMax: round2(ymax),
+              };
+            }
+            return {
+              ...a,
+              xMin: round2(Math.min(a.xMin, xmin)),
+              xMax: round2(Math.max(a.xMax, xmax)),
+              yMin: Number.isFinite(ymin) ? round2(Math.min(a.yMin, ymin)) : a.yMin,
+              yMax: Number.isFinite(ymax) ? round2(Math.max(a.yMax, ymax)) : a.yMax,
+            };
+          }),
         };
       }
     }
@@ -501,23 +569,37 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
     commitFormSubmit(false);
   };
 
+  /** OK: apply all panel changes — axes frame, plot domain/expression/style, resample. */
   const handleApplyOk = () => {
-    if (editingPlot) {
-      commitFormSubmit(false);
+    // 1) Axes frame from dedicated inputs (fallback to plot domain if axes inputs empty/invalid)
+    const axXMin = parsePlotDomainBound(axXMinInput);
+    const axXMax = parsePlotDomainBound(axXMaxInput);
+    const axYMin = parsePlotDomainBound(axYMinInput);
+    const axYMax = parsePlotDomainBound(axYMaxInput);
+    const xmin = parsePlotDomainBound(xminInput);
+    const xmax = parsePlotDomainBound(xmaxInput);
+    const ymin = parsePlotDomainBound(yminInput);
+    const ymax = parsePlotDomainBound(ymaxInput);
+
+    const frameXMin = Number.isFinite(axXMin) && Number.isFinite(axXMax) && axXMin < axXMax ? axXMin : xmin;
+    const frameXMax = Number.isFinite(axXMin) && Number.isFinite(axXMax) && axXMin < axXMax ? axXMax : xmax;
+    const frameYMin = Number.isFinite(axYMin) && Number.isFinite(axYMax) && axYMin < axYMax ? axYMin : ymin;
+    const frameYMax = Number.isFinite(axYMin) && Number.isFinite(axYMax) && axYMin < axYMax ? axYMax : ymax;
+
+    if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmin >= xmax) {
+      setErrorMsg('Đoạn x không hợp lệ (cần x đầu < x cuối, vd: 1 → 2).');
       return;
     }
-
-    const xmin = parseFloat(xminInput);
-    const xmax = parseFloat(xmaxInput);
-    const ymin = parseFloat(yminInput);
-    const ymax = parseFloat(ymaxInput);
-
-    if (Number.isNaN(xmin) || Number.isNaN(xmax) || xmin >= xmax) {
-      setErrorMsg('Miền x không hợp lệ (cần xmin < xmax).');
+    if (clipToBox && (!Number.isFinite(ymin) || !Number.isFinite(ymax) || ymin >= ymax)) {
+      setErrorMsg('Giới hạn y không hợp lệ (cần ymin < ymax).');
       return;
     }
-    if (clipToBox && (Number.isNaN(ymin) || Number.isNaN(ymax) || ymin >= ymax)) {
-      setErrorMsg('Miền y không hợp lệ (cần ymin < ymax).');
+    if (!Number.isFinite(frameXMin) || !Number.isFinite(frameXMax) || frameXMin >= frameXMax) {
+      setErrorMsg('Trục x không hợp lệ (cần x min < x max).');
+      return;
+    }
+    if (!Number.isFinite(frameYMin) || !Number.isFinite(frameYMax) || frameYMin >= frameYMax) {
+      setErrorMsg('Trục y không hợp lệ (cần y min < y max).');
       return;
     }
 
@@ -525,8 +607,9 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
     let nextState = state;
     const prevAx = nextState.axes?.[0];
 
+    // Always apply axes frame on OK
     if (includeAxes || prevAx) {
-      nextState = ensureOxyAxesInState(nextState, xmin, xmax, ymin, ymax);
+      nextState = ensureOxyAxesInState(nextState, frameXMin, frameXMax, frameYMin, frameYMax);
       if (nextState.axes && nextState.axes.length > 0) {
         nextState = {
           ...nextState,
@@ -534,10 +617,10 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
             i === 0
               ? {
                   ...a,
-                  xMin: round2(xmin),
-                  xMax: round2(xmax),
-                  yMin: !Number.isNaN(ymin) && !Number.isNaN(ymax) && ymin < ymax ? round2(ymin) : a.yMin,
-                  yMax: !Number.isNaN(ymin) && !Number.isNaN(ymax) && ymin < ymax ? round2(ymax) : a.yMax,
+                  xMin: round2(frameXMin),
+                  xMax: round2(frameXMax),
+                  yMin: round2(frameYMin),
+                  yMax: round2(frameYMax),
                 }
               : a
           ),
@@ -545,8 +628,64 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
       }
     }
 
-    // Re-clip/re-sample existing plots attached to the primary axes
     const primaryAxId = nextState.axes?.[0]?.id;
+
+    // 2) Update editing plot OR create/update from expression with current form values
+    const hasActiveExpr =
+      plotMode === 'parametric'
+        ? paramXInput.trim().length > 0 && paramYInput.trim().length > 0
+        : exprInput.trim().length > 0;
+
+    if (editingPlot || hasActiveExpr) {
+      const targetExisting = editingPlot;
+      const built = buildPlotPayloadFromForm(xmin, xmax, ymin, ymax, targetExisting);
+      if (built.error || !built.plot) {
+        setErrorMsg(built.error || 'Không thể vẽ đồ thị này.');
+        return;
+      }
+      if (targetExisting) {
+        const updatedPlot: TikzPlotCurve = {
+          ...built.plot,
+          id: targetExisting.id,
+          axesId: targetExisting.axesId ?? primaryAxId,
+        };
+        nextState = {
+          ...nextState,
+          plots: (nextState.plots ?? []).map((item) =>
+            item.id === targetExisting.id ? updatedPlot : item
+          ),
+        };
+        if (updatedPlot.label?.text) setLabelTextInput(updatedPlot.label.text);
+      } else {
+        const alreadyHasSame = (nextState.plots ?? []).some((pl) =>
+          built.plot!.plotType === 'parametric'
+            ? pl.plotType === 'parametric' &&
+              pl.xExpression === built.plot!.xExpression &&
+              pl.expression === built.plot!.expression &&
+              Math.abs(pl.domainMin - built.plot!.domainMin) < 0.01 &&
+              Math.abs(pl.domainMax - built.plot!.domainMax) < 0.01
+            : pl.plotType !== 'parametric' &&
+              pl.expression === built.plot!.expression &&
+              Math.abs(pl.domainMin - built.plot!.domainMin) < 0.01 &&
+              Math.abs(pl.domainMax - built.plot!.domainMax) < 0.01
+        );
+        if (!alreadyHasSame) {
+          const newPlot: TikzPlotCurve = {
+            ...built.plot,
+            id: `plot_${Date.now()}`,
+            axesId: primaryAxId,
+          };
+          nextState = {
+            ...nextState,
+            plots: [...(nextState.plots ?? []), newPlot],
+          };
+        }
+      }
+      setExprDirty(false);
+      setLabelDirty(false);
+    }
+
+    // 3) Re-sample other plots that shared old axes bounds (keep their own domain if restricted)
     const oldXMin = prevAx?.xMin;
     const oldXMax = prevAx?.xMax;
     if ((nextState.plots?.length ?? 0) > 0) {
@@ -554,20 +693,20 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
         ...nextState,
         plots: (nextState.plots ?? []).map((pl) => {
           if (primaryAxId && pl.axesId && pl.axesId !== primaryAxId) return pl;
+          // Skip the plot we just rebuilt from the form
+          if (editingPlot && pl.id === editingPlot.id) return pl;
           if (pl.plotType === 'parametric') {
             const res = sampleParametricPlot(
               pl.xExpression || '',
               pl.expression,
               pl.domainMin,
               pl.domainMax,
-              clipToBox ? { xMin: xmin, xMax: xmax, yMin: ymin, yMax: ymax } : undefined
+              clipToBox
+                ? { xMin: frameXMin, xMax: frameXMax, yMin: frameYMin, yMax: frameYMax }
+                : undefined
             );
             if (res.error || res.branches.length === 0) return pl;
-            return {
-              ...pl,
-              clipped: clipToBox,
-              samples: res.branches,
-            };
+            return { ...pl, clipped: clipToBox, samples: res.branches };
           }
           const matchesOldBounds =
             oldXMin !== undefined &&
@@ -580,7 +719,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
             pl.expression,
             dMin,
             dMax,
-            clipToBox ? { min: ymin, max: ymax } : undefined
+            clipToBox ? { min: frameYMin, max: frameYMax } : undefined
           );
           if (res.error || res.branches.length === 0) return pl;
           return {
@@ -589,51 +728,36 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
             domainMax: dMax,
             clipped: clipToBox,
             samples: res.branches,
+            verticalAsymptotes: res.verticalAsymptotes ?? pl.verticalAsymptotes,
+            horizontalAsymptotes: res.horizontalAsymptotes ?? pl.horizontalAsymptotes,
+            obliqueAsymptotes: res.obliqueAsymptotes ?? pl.obliqueAsymptotes,
           };
         }),
       };
     }
 
-    // If user edited expression directly or has no plots yet and typed an expression, draw it too
-    const hasActiveExpr =
-      plotMode === 'parametric'
-        ? paramXInput.trim().length > 0 && paramYInput.trim().length > 0
-        : exprInput.trim().length > 0;
-    const shouldAddExprPlot =
-      hasActiveExpr && (exprDirty || (nextState.plots?.length ?? 0) === 0);
-
-    if (shouldAddExprPlot) {
-      const built = buildPlotPayloadFromForm(xmin, xmax, ymin, ymax, null);
-      if (built.error || !built.plot) {
-        setErrorMsg(built.error || 'Không thể vẽ đồ thị này.');
-        return;
-      }
-      const b = built.plot;
-      const alreadyHasSame = (nextState.plots ?? []).some((pl) =>
-        b.plotType === 'parametric'
-          ? pl.plotType === 'parametric' &&
-            pl.xExpression === b.xExpression &&
-            pl.expression === b.expression &&
-            Math.abs(pl.domainMin - b.domainMin) < 0.01 &&
-            Math.abs(pl.domainMax - b.domainMax) < 0.01
-          : pl.plotType !== 'parametric' &&
-            pl.expression === b.expression &&
-            Math.abs(pl.domainMin - b.domainMin) < 0.01 &&
-            Math.abs(pl.domainMax - b.domainMax) < 0.01
-      );
-      if (!alreadyHasSame) {
-        const newPlot: TikzPlotCurve = {
-          ...b,
-          id: `plot_${Date.now()}`,
-          axesId: primaryAxId,
-        };
-        nextState = {
-          ...nextState,
-          plots: [...(nextState.plots ?? []), newPlot],
-        };
-      }
-      setExprDirty(false);
-      setLabelDirty(false);
+    // 4) Update fill region bounds from a/b inputs if a fill already exists and bounds changed
+    const fillA = parsePlotDomainBound(fillXMinInput);
+    const fillB = parsePlotDomainBound(fillXMaxInput);
+    if (
+      Number.isFinite(fillA) &&
+      Number.isFinite(fillB) &&
+      fillA !== fillB &&
+      (nextState.plotFills?.length ?? 0) > 0
+    ) {
+      const aVal = round4(Math.min(fillA, fillB));
+      const bVal = round4(Math.max(fillA, fillB));
+      nextState = {
+        ...nextState,
+        plotFills: (nextState.plotFills ?? []).map((pf) => ({
+          ...pf,
+          xMin: aVal,
+          xMax: bVal,
+          fillColor,
+          opacity: fillOpacity,
+          pattern: fillPattern,
+        })),
+      };
     }
 
     onChangeState(
@@ -641,10 +765,10 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
         ...nextState,
         clipRect: clipToBox
           ? {
-              x1: round2(xmin),
-              y1: round2(ymin),
-              x2: round2(xmax),
-              y2: round2(ymax),
+              x1: round2(frameXMin),
+              y1: round2(frameYMin),
+              x2: round2(frameXMax),
+              y2: round2(frameYMax),
             }
           : nextState.clipRect,
       }),
@@ -759,7 +883,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
               />
             </div>
 
-            <div className="flex flex-wrap gap-1 pt-0.5">
+            <div className="flex flex-nowrap gap-1 pt-0.5 overflow-x-auto">
               {SAMPLE_FUNCTIONS.map((item) => (
                 <button
                   key={item.expr}
@@ -769,7 +893,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
                     setExprDirty(true);
                     setErrorMsg(null);
                   }}
-                  className="px-1.5 py-0.5 text-[10.5px] font-mono text-slate-600 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 rounded border border-slate-200 transition-colors cursor-pointer"
+                  className="px-1.5 py-0.5 text-[10.5px] font-mono text-slate-600 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 rounded border border-slate-200 transition-colors cursor-pointer shrink-0"
                 >
                   {item.label}
                 </button>
@@ -846,7 +970,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-1 pt-0.5">
+            <div className="flex flex-nowrap gap-1 pt-0.5 overflow-x-auto">
               {SAMPLE_PARAMETRIC_FUNCTIONS.map((item) => (
                 <button
                   key={item.label}
@@ -859,7 +983,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
                     setExprDirty(true);
                     setErrorMsg(null);
                   }}
-                  className="px-1.5 py-0.5 text-[10.5px] text-slate-600 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 rounded border border-slate-200 transition-colors cursor-pointer"
+                  className="px-1.5 py-0.5 text-[10.5px] text-slate-600 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 rounded border border-slate-200 transition-colors cursor-pointer shrink-0"
                 >
                   {item.label}
                 </button>
@@ -868,59 +992,135 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
           </div>
         )}
 
-        {/* Domain & Range */}
-        <div className="grid grid-cols-2 gap-2">
-          <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-slate-600">
-              {plotMode === 'parametric' ? 'Trục x' : 'Miền x'}
-            </span>
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                step="0.5"
-                value={xminInput}
-                onChange={(e) => setXminInput(e.target.value)}
-                aria-label="x min"
-                className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
-              />
-              <span className="text-[11px] text-slate-400">→</span>
-              <input
-                type="number"
-                step="0.5"
-                value={xmaxInput}
-                onChange={(e) => setXmaxInput(e.target.value)}
-                aria-label="x max"
-                className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
-              />
+        {/* Domain & Range — plot only on [xmin, xmax] */}
+        <div className="flex flex-col gap-1.5">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-slate-600">
+                {plotMode === 'parametric' ? 'Trục x' : 'Vẽ trên đoạn x'}
+              </span>
+              <div className="flex items-center gap-1">
+                <div className="flex items-center gap-0.5 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded flex-1 min-w-0">
+                  <span className="text-[10px] font-serif italic text-slate-500 select-none whitespace-nowrap shrink-0">x =</span>
+                  <input
+                    type="text"
+                    value={xminInput}
+                    onChange={(e) => setXminInput(e.target.value)}
+                    aria-label="x min (đầu đoạn)"
+                    placeholder="1"
+                    className="w-full min-w-0 text-xs font-mono tabular-nums text-slate-900 bg-transparent focus:outline-none"
+                  />
+                </div>
+                <span className="text-[11px] text-slate-400 shrink-0">→</span>
+                <div className="flex items-center gap-0.5 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded flex-1 min-w-0">
+                  <span className="text-[10px] font-serif italic text-slate-500 select-none whitespace-nowrap shrink-0">x =</span>
+                  <input
+                    type="text"
+                    value={xmaxInput}
+                    onChange={(e) => setXmaxInput(e.target.value)}
+                    aria-label="x max (cuối đoạn)"
+                    placeholder="2"
+                    className="w-full min-w-0 text-xs font-mono tabular-nums text-slate-900 bg-transparent focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-slate-600">
-              {plotMode === 'parametric' ? 'Trục y' : 'Giới hạn y'}
-            </span>
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                step="0.5"
-                value={yminInput}
-                onChange={(e) => setYminInput(e.target.value)}
-                disabled={plotMode === 'cartesian' && !clipToBox}
-                aria-label="y min"
-                className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded disabled:opacity-45 focus:outline-none focus:border-blue-500"
-              />
-              <span className="text-[11px] text-slate-400">→</span>
-              <input
-                type="number"
-                step="0.5"
-                value={ymaxInput}
-                onChange={(e) => setYmaxInput(e.target.value)}
-                disabled={plotMode === 'cartesian' && !clipToBox}
-                aria-label="y max"
-                className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded disabled:opacity-45 focus:outline-none focus:border-blue-500"
-              />
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium text-slate-600">
+                {plotMode === 'parametric' ? 'Trục y' : 'Giới hạn y'}
+              </span>
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={yminInput}
+                  onChange={(e) => setYminInput(e.target.value)}
+                  disabled={plotMode === 'cartesian' && !clipToBox}
+                  aria-label="y min"
+                  placeholder="-5"
+                  className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded disabled:opacity-45 focus:outline-none focus:border-blue-500"
+                />
+                <span className="text-[11px] text-slate-400">→</span>
+                <input
+                  type="text"
+                  value={ymaxInput}
+                  onChange={(e) => setYmaxInput(e.target.value)}
+                  disabled={plotMode === 'cartesian' && !clipToBox}
+                  aria-label="y max"
+                  placeholder="5"
+                  className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded disabled:opacity-45 focus:outline-none focus:border-blue-500"
+                />
+              </div>
             </div>
           </div>
+          {plotMode === 'cartesian' && (
+            <p className="text-[10px] text-slate-500 leading-snug">
+              Chỉ vẽ đồ thị trong đoạn x bạn nhập (vd: 1 → 2). Trục có thể rộng hơn.
+            </p>
+          )}
+        </div>
+
+        {/* Axes frame — user can change coordinate system bounds */}
+        <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-700">Trục tọa độ Oxy</span>
+            <button
+              type="button"
+              onClick={applyAxesFrame}
+              className="px-2 py-0.5 text-[10px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Áp dụng trục
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1">
+              <span className="text-[10px] font-medium text-slate-500">Trục x</span>
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={axXMinInput}
+                  onChange={(e) => setAxXMinInput(e.target.value)}
+                  aria-label="Trục x min"
+                  placeholder="-5"
+                  className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+                />
+                <span className="text-[11px] text-slate-400 shrink-0">→</span>
+                <input
+                  type="text"
+                  value={axXMaxInput}
+                  onChange={(e) => setAxXMaxInput(e.target.value)}
+                  aria-label="Trục x max"
+                  placeholder="5"
+                  className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-[10px] font-medium text-slate-500">Trục y</span>
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={axYMinInput}
+                  onChange={(e) => setAxYMinInput(e.target.value)}
+                  aria-label="Trục y min"
+                  placeholder="-4"
+                  className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+                />
+                <span className="text-[11px] text-slate-400 shrink-0">→</span>
+                <input
+                  type="text"
+                  value={axYMaxInput}
+                  onChange={(e) => setAxYMaxInput(e.target.value)}
+                  aria-label="Trục y max"
+                  placeholder="4"
+                  className="w-full px-1.5 py-1 text-xs font-mono tabular-nums text-slate-900 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+          <p className="text-[10px] text-slate-500 leading-snug">
+            Đổi khoảng hiển thị hệ trục (vd: −5 → 5). Không bắt buộc trùng đoạn vẽ đồ thị.
+          </p>
         </div>
 
         {/* Style & Color */}
@@ -1029,14 +1229,14 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
           <button
             type="button"
             onClick={() => {
-              const xmin = parseFloat(xminInput);
-              const xmax = parseFloat(xmaxInput);
-              const ymin = parseFloat(yminInput);
-              const ymax = parseFloat(ymaxInput);
-              const x1 = !Number.isNaN(xmin) && !Number.isNaN(xmax) && xmin < xmax ? xmin : -4;
-              const x2 = !Number.isNaN(xmin) && !Number.isNaN(xmax) && xmin < xmax ? xmax : 4.5;
-              const y1 = !Number.isNaN(ymin) && !Number.isNaN(ymax) && ymin < ymax ? ymin : -1.8;
-              const y2 = !Number.isNaN(ymin) && !Number.isNaN(ymax) && ymin < ymax ? ymax : 4;
+              const xmin = parsePlotDomainBound(xminInput);
+              const xmax = parsePlotDomainBound(xmaxInput);
+              const ymin = parsePlotDomainBound(yminInput);
+              const ymax = parsePlotDomainBound(ymaxInput);
+              const x1 = Number.isFinite(xmin) && Number.isFinite(xmax) && xmin < xmax ? xmin : -4;
+              const x2 = Number.isFinite(xmin) && Number.isFinite(xmax) && xmin < xmax ? xmax : 4.5;
+              const y1 = Number.isFinite(ymin) && Number.isFinite(ymax) && ymin < ymax ? ymin : -1.8;
+              const y2 = Number.isFinite(ymin) && Number.isFinite(ymax) && ymin < ymax ? ymax : 4;
               setErrorMsg(null);
               onChangeState(createPlotCoordinateState(x1, x2, y1, y2), true);
             }}
@@ -1227,7 +1427,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
             </span>
             <div className="flex items-center gap-1.5">
               <div className="flex items-center gap-1 px-2 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded-md w-24 shrink-0">
-                <span className="text-[11px] font-serif italic text-slate-500 select-none">
+                <span className="text-[11px] font-serif italic text-slate-500 select-none whitespace-nowrap shrink-0">
                   {(editingPlot ?? plots[plots.length - 1])?.plotType === 'parametric' ? 't =' : 'x ='}
                 </span>
                 <input
@@ -1408,9 +1608,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
               {/* Bounds [a, b] + Fill style */}
               <div className="flex items-center gap-1.5">
                 <div className="flex items-center gap-1 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded-md flex-1 min-w-0">
-                  <span className="text-[10px] font-serif italic text-slate-500 select-none">
-                    a =
-                  </span>
+                  <span className="text-[10px] font-serif italic text-slate-500 select-none whitespace-nowrap shrink-0">a =</span>
                   <input
                     type="text"
                     value={fillXMinInput}
@@ -1420,9 +1618,7 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
                   />
                 </div>
                 <div className="flex items-center gap-1 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded-md flex-1 min-w-0">
-                  <span className="text-[10px] font-serif italic text-slate-500 select-none">
-                    b =
-                  </span>
+                  <span className="text-[10px] font-serif italic text-slate-500 select-none whitespace-nowrap shrink-0">b =</span>
                   <input
                     type="text"
                     value={fillXMaxInput}

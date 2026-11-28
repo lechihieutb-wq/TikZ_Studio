@@ -256,6 +256,12 @@ export interface TikzPlotCurve {
   domainMin: number;
   domainMax: number;
   samples: { x: number; y: number; t?: number }[][];
+  /** Math-x positions of vertical asymptotes (x = a) */
+  verticalAsymptotes?: number[];
+  /** Horizontal asymptotes y = b */
+  horizontalAsymptotes?: number[];
+  /** Oblique asymptotes y = mx + q */
+  obliqueAsymptotes?: { m: number; q: number }[];
   color: string;
   style: SegmentStyle;
   lineWidthPt?: number;

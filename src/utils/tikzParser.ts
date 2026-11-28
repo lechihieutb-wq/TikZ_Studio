@@ -958,8 +958,8 @@ function parseCoordinateExpr(
 }
 
 function tryParse3DTikz(code: string): TikzSceneState | null {
-  const has3dView = /3dview\s*\/\.style/i.test(code);
-  const has3dCoords = /\\coordinate\s*\([^)]+\)\s*at\s*\([^,)]+,[^,)]+,[^,)]+\)/i.test(code);
+  const has3dView = /3dview/i.test(code);
+  const has3dCoords = /\\coordinate\s*\([^)]+\)\s*at\s*\(\s*[^,)]+\s*,\s*[^,)]+\s*,\s*[^)]+\s*\)/i.test(code);
   if (!has3dView && !has3dCoords) return null;
 
   let baseVx = { x: 1, y: 0 };
@@ -990,17 +990,25 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
     scale = parseFloat(scaleMatch[1]) || 1;
   }
 
+  // Collect every \coordinate (Name) at (EXPR);
+  // EXPR may be numeric triple or calc form $(P)!t!(Q)$
+  type RawCoord = { name: string; expr: string };
+  const rawCoords: RawCoord[] = [];
+  const coordAnyRegex =
+    /\\coordinate\s*\(\s*([^)]+)\s*\)\s*at\s*\(\s*([\s\S]*?)\s*\)\s*;/g;
+  let cm: RegExpExecArray | null;
+  while ((cm = coordAnyRegex.exec(code)) !== null) {
+    rawCoords.push({ name: cm[1].trim(), expr: cm[2].trim() });
+  }
+  if (rawCoords.length === 0) return null;
+
   const points3D: Tikz3DPoint[] = [];
   const ptByName = new Map<string, Tikz3DPoint>();
-  const coordRegex = /\\coordinate\s*\(\s*([^)]+)\s*\)\s*at\s*\(\s*([^,)]+)\s*,\s*([^,)]+)\s*,\s*([^)]+)\s*\)\s*;/g;
-  let cm: RegExpExecArray | null;
   let idx = 1;
-  while ((cm = coordRegex.exec(code)) !== null) {
-    const name = cm[1].trim();
-    const x = evalTikzMath(cm[2], {}, false);
-    const y = evalTikzMath(cm[3], {}, false);
-    const z = evalTikzMath(cm[4], {}, false);
-    if ([x, y, z].some((v) => Number.isNaN(v))) continue;
+
+  const addPoint = (name: string, x: number, y: number, z: number) => {
+    if (ptByName.has(name)) return;
+    if ([x, y, z].some((v) => Number.isNaN(v))) return;
     const pt: Tikz3DPoint = {
       id: `pt_${idx++}`,
       name,
@@ -1012,48 +1020,134 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
     };
     points3D.push(pt);
     ptByName.set(name, pt);
+  };
+
+  // Parse pure numeric (x,y,z)
+  const numTriple = (expr: string): { x: number; y: number; z: number } | null => {
+    // strip outer $ if any
+    const e = expr.replace(/^\$|\$$/g, '').trim();
+    // must look like a,b,c with no letters (except e in scientific, rare)
+    if (/[A-Za-z_$]/.test(e)) return null;
+    const parts = splitTopLevelCommas(e);
+    if (parts.length !== 3) return null;
+    const x = evalTikzMath(parts[0], {}, false);
+    const y = evalTikzMath(parts[1], {}, false);
+    const z = evalTikzMath(parts[2], {}, false);
+    if ([x, y, z].some((v) => Number.isNaN(v))) return null;
+    return { x, y, z };
+  };
+
+  // Parse calc section: $(P)!t!(Q)$  →  (1-t)*P + t*Q
+  const calcSection = (
+    expr: string
+  ): { a: string; t: number; b: string } | null => {
+    // Accept: $(A)!0.5!(B)$  or  (A)!0.5!(B)  or with spaces
+    const m = expr.match(
+      /^\$?\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*!\s*([0-9]*\.?[0-9]+)\s*!\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*\$?$/
+    );
+    if (!m) return null;
+    const t = parseFloat(m[2]);
+    if (Number.isNaN(t)) return null;
+    return { a: m[1], t, b: m[3] };
+  };
+
+  // First pass: numeric points
+  for (const rc of rawCoords) {
+    const n = numTriple(rc.expr);
+    if (n) addPoint(rc.name, n.x, n.y, n.z);
   }
+
+  // Iterative passes for calc-dependent points (midpoint / section formula)
+  let progress = true;
+  let guard = 0;
+  while (progress && guard < 20) {
+    progress = false;
+    guard++;
+    for (const rc of rawCoords) {
+      if (ptByName.has(rc.name)) continue;
+      const sec = calcSection(rc.expr);
+      if (!sec) continue;
+      const pa = ptByName.get(sec.a);
+      const pb = ptByName.get(sec.b);
+      if (!pa || !pb) continue;
+      const t = sec.t;
+      addPoint(
+        rc.name,
+        (1 - t) * pa.x + t * pb.x,
+        (1 - t) * pa.y + t * pb.y,
+        (1 - t) * pa.z + t * pb.z
+      );
+      progress = true;
+    }
+  }
+
   if (points3D.length === 0) return null;
 
-  // Parse node labels from \foreach or \node
+  // Parse node labels from \foreach \p/\anch in {...}
   const foreachMatch = code.match(/\\foreach\s+\\p\/\\anch\s+in\s*\{([^}]+)\}/);
   if (foreachMatch) {
     for (const pair of foreachMatch[1].split(',')) {
-      const [n, anch] = pair.split('/').map((s) => s.trim());
+      const parts = pair.split('/').map((s) => s.trim());
+      if (parts.length < 2) continue;
+      const n = parts[0];
+      const anch = parts[1];
       const pt = ptByName.get(n);
-      if (pt && VALID_LABEL_POSITIONS.has(anch as LabelPosition)) {
+      if (pt && anch) {
         pt.labelPos = anch as LabelPosition;
       }
     }
   }
 
+  // --- Edges: support multi-chain and multi-point paths ---
+  // Match every \draw[...] ... ;  (non-greedy body until semicolon)
   const edges: Tikz3DEdge[] = [];
   const seenEdges = new Set<string>();
-  const drawEdgeRegex = /\\draw\s*(?:\[([^\]]*)\])?\s*\(\s*([^)]+)\s*\)\s*--\s*\(\s*([^)]+)\s*\)\s*;/g;
-  let em: RegExpExecArray | null;
   let eIdx = 1;
-  while ((em = drawEdgeRegex.exec(code)) !== null) {
-    const opts = em[1] || '';
-    if (/white/i.test(opts)) continue;
-    const n1 = em[2].trim();
-    const n2 = em[3].trim();
-    const p1 = ptByName.get(n1);
-    const p2 = ptByName.get(n2);
-    if (!p1 || !p2) continue;
-    const key = [p1.id, p2.id].sort().join('|');
-    if (seenEdges.has(key)) continue;
-    seenEdges.add(key);
+
+  const drawCmdRegex = /\\draw\s*(?:\[([^\]]*)\])?\s*([^;]*?);/g;
+  let dm: RegExpExecArray | null;
+  while ((dm = drawCmdRegex.exec(code)) !== null) {
+    const opts = dm[1] || '';
+    if (/white/i.test(opts)) continue; // skip white halo strokes
+    const body = dm[2] || '';
     const style = parseLineStyleFromOpts(opts);
     const { thickness } = parseThicknessFromOpts(opts);
-    edges.push({
-      id: `e_${eIdx++}`,
-      from: p1.id,
-      to: p2.id,
-      visibilityMode: style === 'dashed' ? 'dashed' : 'solid',
-      color: parseColorFromOpts(opts, '#0f172a'),
-      arrow: parseArrowFromOpts(opts),
-      thickness,
-    });
+    const color = parseColorFromOpts(opts, '#0f172a');
+    const arrow = parseArrowFromOpts(opts);
+
+    // Extract all point-name chains: (A)--(B)--(C)  and also juxtaposed (A)--(B) (C)--(D)
+    // Find sequences of (Name) connected by --
+    const chainRegex = /\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)(?:\s*--\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\))+/g;
+    let ch: RegExpExecArray | null;
+    while ((ch = chainRegex.exec(body)) !== null) {
+      // Re-parse the full matched chain into ordered names
+      const names: string[] = [];
+      const nameRe = /\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)/g;
+      let nm: RegExpExecArray | null;
+      const segment = ch[0];
+      while ((nm = nameRe.exec(segment)) !== null) {
+        names.push(nm[1]);
+      }
+      for (let i = 0; i < names.length - 1; i++) {
+        const n1 = names[i];
+        const n2 = names[i + 1];
+        const p1 = ptByName.get(n1);
+        const p2 = ptByName.get(n2);
+        if (!p1 || !p2) continue;
+        const key = [p1.id, p2.id].sort().join('|');
+        if (seenEdges.has(key)) continue;
+        seenEdges.add(key);
+        edges.push({
+          id: `e_${eIdx++}`,
+          from: p1.id,
+          to: p2.id,
+          visibilityMode: style === 'dashed' ? 'dashed' : 'solid',
+          color,
+          arrow,
+          thickness,
+        });
+      }
+    }
   }
 
   const scene3D: Tikz3DScene = {
@@ -1594,6 +1688,9 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
         domainMin: round2(Number.isFinite(dMin) ? dMin : -4),
         domainMax: round2(Number.isFinite(dMax) ? dMax : 4),
         samples: sampled.branches,
+        verticalAsymptotes: sampled.verticalAsymptotes ?? [],
+        horizontalAsymptotes: sampled.horizontalAsymptotes ?? [],
+        obliqueAsymptotes: sampled.obliqueAsymptotes ?? [],
         color: parseColorFromOpts(opts, '#2563eb'),
         style: parseLineStyleFromOpts(opts),
         lineWidthPt,
@@ -1710,8 +1807,10 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
           // Associate free nodes near a curve as plot equation labels.
           // Tolerance is wider than before so labels exported with math-unit
           // shifts (≈0.25–0.4) still re-attach on round-trip.
-          let matchedPlotParam: number | null = null;
-          let matchedCurvePt: { x: number; y: number } | null = null;
+          const curveMatch: {
+            param: number | null;
+            pt: { x: number; y: number } | null;
+          } = { param: null, pt: null };
           const matchedPlot =
             plots.length > 0 &&
             plots.find((pl) => {
@@ -1730,8 +1829,8 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
                   }
                 }
                 if (bestD < 0.55 && bestT !== undefined && bestPt) {
-                  matchedPlotParam = round2(bestT);
-                  matchedCurvePt = bestPt;
+                  curveMatch.param = round2(bestT);
+                  curveMatch.pt = bestPt;
                   return true;
                 }
                 return false;
@@ -1765,18 +1864,18 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
                 }
               }
               if (bestD < 0.55) {
-                matchedPlotParam = round2(bestX);
-                matchedCurvePt = { x: bestX, y: bestY };
+                curveMatch.param = round2(bestX);
+                curveMatch.pt = { x: bestX, y: bestY };
                 return true;
               }
               return false;
             });
-          if (matchedPlot && !matchedPlot.label && matchedPlotParam !== null) {
+          if (matchedPlot && !matchedPlot.label && curveMatch.param !== null) {
             // Recover pixel offset from math-unit gap between node and curve point
             let recoveredOffset = off;
-            if (!recoveredOffset && matchedCurvePt) {
-              const mdx = xy.x - matchedCurvePt.x;
-              const mdy = xy.y - matchedCurvePt.y;
+            if (!recoveredOffset && curveMatch.pt) {
+              const mdx = xy.x - curveMatch.pt.x;
+              const mdy = xy.y - curveMatch.pt.y;
               recoveredOffset = {
                 dx: Math.round(mdx * LABEL_PX_PER_MATH_UNIT),
                 dy: Math.round(-mdy * LABEL_PX_PER_MATH_UNIT),
@@ -1784,7 +1883,7 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
             }
             matchedPlot.label = {
               text,
-              atX: matchedPlotParam,
+              atX: curveMatch.param,
               pos: parseLabelPosFromOpts(opts, 'above right'),
               offset: recoveredOffset,
               visible: true,
@@ -2047,6 +2146,9 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
       domainMin: dMin,
       domainMax: dMax,
       samples: sampled.branches,
+      verticalAsymptotes: sampled.verticalAsymptotes ?? [],
+      horizontalAsymptotes: sampled.horizontalAsymptotes ?? [],
+      obliqueAsymptotes: sampled.obliqueAsymptotes ?? [],
       color: '#2563eb',
       style: 'solid',
       clipped: Boolean(axesId),

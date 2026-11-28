@@ -159,17 +159,23 @@ export function sampleFunctionPlot(
   normExpr: string;
   tikzExpr: string;
   branches: { x: number; y: number }[][];
+  verticalAsymptotes: number[];
   error?: string;
 } {
   const normExpr = normalizeUserFunctionExpr(exprRaw, 'x');
   if (!normExpr) {
-    return { normExpr: '', tikzExpr: '', branches: [], error: 'Vui lòng nhập biểu thức hàm số.' };
+    return { normExpr: '', tikzExpr: '', branches: [],
+      verticalAsymptotes: [],
+      horizontalAsymptotes: [],
+      obliqueAsymptotes: [], error: 'Vui lòng nhập biểu thức hàm số.' };
   }
   if (!Number.isFinite(domainMin) || !Number.isFinite(domainMax) || domainMin >= domainMax) {
     return {
       normExpr,
       tikzExpr: '',
-      branches: [],
+      branches: [], verticalAsymptotes: [],
+      horizontalAsymptotes: [],
+      obliqueAsymptotes: [],
       error: 'Miền vẽ không hợp lệ (cần xmin < xmax).',
     };
   }
@@ -186,7 +192,7 @@ export function sampleFunctionPlot(
       return {
         normExpr,
         tikzExpr: '',
-        branches: [],
+        branches: [], verticalAsymptotes: [],
         error: `Biểu thức chứa ký tự/hàm chưa hỗ trợ: "${stripped}"`,
       };
     }
@@ -233,6 +239,9 @@ export function sampleFunctionPlot(
       normExpr,
       tikzExpr: '',
       branches: [],
+      verticalAsymptotes: [],
+      horizontalAsymptotes: [],
+      obliqueAsymptotes: [],
       error: 'Không có giá trị xác định hợp lệ trên miền [xmin, xmax] đã chọn.',
     };
   }
@@ -241,12 +250,11 @@ export function sampleFunctionPlot(
     normExpr,
     tikzExpr: toTikzPlotExpression(normExpr, 'x', '\\x'),
     branches,
+    verticalAsymptotes: [],
+    horizontalAsymptotes: [],
+    obliqueAsymptotes: [],
   };
 }
-
-/**
- * Samples a parametric curve (x(t), y(t)) over [tMin, tMax].
- */
 export function sampleParametricPlot(
   xExprRaw: string,
   yExprRaw: string,

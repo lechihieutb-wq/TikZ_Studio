@@ -467,7 +467,10 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
   // Track Spacebar for temporary pan & keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && document.activeElement?.tagName !== 'TEXTAREA' && document.activeElement?.tagName !== 'INPUT') {
+      const tag = document.activeElement?.tagName;
+      const inInput = tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
+
+      if (e.code === 'Space' && !inInput) {
         e.preventDefault();
         setSpacePressed(true);
       }
@@ -485,7 +488,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         setIsInspectorOpen(false);
         onSelectTargets([]);
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && document.activeElement?.tagName !== 'TEXTAREA' && document.activeElement?.tagName !== 'INPUT') {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !inInput) {
         if (activeSelectedTargets.length > 0) {
           setContextMenu(null);
           setIsInspectorOpen(false);
@@ -1328,6 +1331,144 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     deleteTargetObjects(activeSelectedTargets);
   };
   handleDeleteSelectionRef.current = handleDeleteSelection;
+
+  const nudgeSelectionBy = useCallback(
+    (dxWorld: number, dyWorld: number) => {
+      if (activeSelectedTargets.length === 0) return;
+      if (dxWorld === 0 && dyWorld === 0) return;
+
+      const movePtIds = new Set<string>();
+      const moveLabelIds = new Set<string>();
+      const moveAxesIds = new Set<string>();
+
+      for (const t of activeSelectedTargets) {
+        if (t.type === 'point') movePtIds.add(t.id);
+        else if (t.type === 'segment') {
+          const seg = state.segments.find((s) => s.id === t.id);
+          if (seg) {
+            movePtIds.add(seg.from);
+            movePtIds.add(seg.to);
+          }
+        } else if (t.type === 'circle') {
+          const circ = state.circles.find((c) => c.id === t.id);
+          if (circ) {
+            movePtIds.add(circ.centerId);
+            if (circ.radiusPointId) movePtIds.add(circ.radiusPointId);
+          }
+        } else if (t.type === 'polygon') {
+          const poly = state.polygons.find((p) => p.id === t.id);
+          if (poly) {
+            for (const pid of poly.pointIds) movePtIds.add(pid);
+          }
+        } else if (t.type === 'label') {
+          moveLabelIds.add(t.id);
+        } else if (t.type === 'axes') {
+          moveAxesIds.add(t.id);
+        }
+      }
+
+      const dx = round2(dxWorld);
+      const dy = round2(dyWorld);
+
+      if (is3DMode && state.scene3D) {
+        const ids3D = new Set(
+          state.scene3D.points.filter((p) => movePtIds.has(p.id)).map((p) => p.id)
+        );
+        if (ids3D.size === 0 && moveLabelIds.size === 0) return;
+
+        // Nudge in projected plane: shift x/y of 3D points (keep z)
+        const nextPoints3D = state.scene3D.points.map((p) =>
+          ids3D.has(p.id) ? { ...p, x: round2(p.x + dx), y: round2(p.y + dy) } : p
+        );
+        const next3D = {
+          ...state.scene3D,
+          points: nextPoints3D,
+          faces: inferFacesFrom3D(nextPoints3D, state.scene3D.edges),
+        };
+        const baseAfter = {
+          ...state,
+          labels: state.labels.map((l) =>
+            moveLabelIds.has(l.id) ? { ...l, x: round2(l.x + dx), y: round2(l.y + dy) } : l
+          ),
+        };
+        onChangeState(project3DSceneTo2DState(next3D, baseAfter), true);
+        return;
+      }
+
+      const freePts = state.points.filter((p) => movePtIds.has(p.id) && !p.constraint);
+      if (
+        freePts.length === 0 &&
+        moveLabelIds.size === 0 &&
+        moveAxesIds.size === 0
+      ) {
+        return;
+      }
+
+      // Account for active 2D transform so arrow keys match on-screen direction
+      const baseOrigin = inverseTransform(0, 0, state.transform);
+      const baseDelta = inverseTransform(dx, dy, state.transform);
+      const bdx = round2(baseDelta.x - baseOrigin.x);
+      const bdy = round2(baseDelta.y - baseOrigin.y);
+
+      onChangeState(
+        recomputeConstraints({
+          ...state,
+          points: state.points.map((p) =>
+            movePtIds.has(p.id) && !p.constraint
+              ? { ...p, x: round2(p.x + bdx), y: round2(p.y + bdy) }
+              : p
+          ),
+          labels: state.labels.map((l) =>
+            moveLabelIds.has(l.id) ? { ...l, x: round2(l.x + bdx), y: round2(l.y + bdy) } : l
+          ),
+          axes: (state.axes ?? []).map((ax) =>
+            moveAxesIds.has(ax.id)
+              ? {
+                  ...ax,
+                  originX: round2(ax.originX + dx),
+                  originY: round2(ax.originY + dy),
+                }
+              : ax
+          ),
+        }),
+        true
+      );
+    },
+    [activeSelectedTargets, is3DMode, onChangeState, state]
+  );
+
+  // Arrow keys: nudge selected objects (must be after nudgeSelectionBy is defined)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = document.activeElement?.tagName;
+      const inInput = tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
+      if (inInput) return;
+      if (activeSelectedTargets.length === 0) return;
+      if (
+        e.key !== 'ArrowLeft' &&
+        e.key !== 'ArrowRight' &&
+        e.key !== 'ArrowUp' &&
+        e.key !== 'ArrowDown'
+      ) {
+        return;
+      }
+      e.preventDefault();
+      let step = snapStep > 0 ? snapStep : 0.25;
+      if (e.shiftKey) step = Math.max(0.05, step / 2);
+      if (e.ctrlKey || e.metaKey) step = step * 4;
+      let dx = 0;
+      let dy = 0;
+      if (e.key === 'ArrowLeft') dx = -step;
+      else if (e.key === 'ArrowRight') dx = step;
+      else if (e.key === 'ArrowUp') dy = step; // world Y-up
+      else if (e.key === 'ArrowDown') dy = -step;
+      nudgeSelectionBy(dx, dy);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeSelectedTargets.length, nudgeSelectionBy, snapStep]);
+
+
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button === 0) {
@@ -4983,7 +5124,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
               opacity={pl.hidden ? 0.28 : 1}
             >
               <g clipPath={clipAttr}>
-                {pl.samples.map((branch, bi) => {
+                                {pl.samples.map((branch, bi) => {
                   const ptsAttr = branch
                     .map((pt) => {
                       const w = axesMathToWorld(ax, pt.x, pt.y);

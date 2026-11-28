@@ -1,14 +1,13 @@
-name: Keep Render Alive
+name: Keep Render Service Alive
 
 on:
   schedule:
-    # Tự động chạy mỗi 14 phút một lần
-    - cron: '*/14 * * * *'
-  workflow_dispatch: # Cho phép bấm chạy thử thủ công
+    - cron: "*/10 * * * *" # Chạy mỗi 10 phút (theo giờ UTC)
+  workflow_dispatch: # Cho phép bấm chạy thủ công để kiểm tra
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Render App
-        run: curl -s -o /dev/null -w "%{http_code}\n" https://tikz-studio.onrender.com/
+      - name: Ping TikZ Studio URL
+        run: curl -fsS -m 30 https://tikz-studio.onrender.com > /dev/null

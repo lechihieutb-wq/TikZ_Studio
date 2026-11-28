@@ -98,7 +98,15 @@ import {
 } from '../utils/geometry3d';
 import { ContextMenu, ContextMenuState, ContextMenuTarget } from './ContextMenu';
 import { FunctionPlotPanel } from './FunctionPlotPanel';
+import { InequalityPanel } from './InequalityPanel';
 import { InspectorPanel } from './InspectorPanel';
+import {
+  clipLineToBox,
+  formatInequalityLabel,
+  inequalityFromHandleDrag,
+  operatorIsStrict,
+  shadePolygonForInequality,
+} from '../utils/inequalities';
 import { Panel2D } from './Panel2D';
 import { Panel3D, SolidPreset3DKey } from './Panel3D';
 import { TransformPanel } from './TransformPanel';
@@ -176,6 +184,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
   const [isTransformPanelOpen, setIsTransformPanelOpen] = useState<boolean>(true);
   const [isPlotPanelOpen, setIsPlotPanelOpen] = useState<boolean>(true);
   const [editingPlotId, setEditingPlotId] = useState<string | null>(null);
+  const [isIneqPanelOpen, setIsIneqPanelOpen] = useState<boolean>(true);
+  const [editingIneqId, setEditingIneqId] = useState<string | null>(null);
   const hiddenBarDrag = usePanelDrag();
   const pendingLeftClickRef = useRef<{
     target: SelectableTarget;
@@ -338,6 +348,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     | { kind: 'axes_bound'; id: string; bound: 'xMin' | 'xMax' | 'yMin' | 'yMax'; startClientX: number; startClientY: number; moved: boolean }
     | { kind: 'axes_label'; id: string; which: 'originLabel' | 'xLabel' | 'yLabel' | 'unitXLabel' | 'unitYLabel'; startDx: number; startDy: number; startClientX: number; startClientY: number; moved: boolean }
     | { kind: 'plot_label'; id: string; startDx: number; startDy: number; startClientX: number; startClientY: number; moved: boolean }
+    | { kind: 'inequality_handle'; id: string; handleIndex: 0 | 1; startClientX: number; startClientY: number; moved: boolean }
     | { kind: 'pan'; startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean }
     | { kind: 'orbit3d'; startX: number; startY: number; startYaw: number; startPitch: number; moved: boolean }
     | { kind: 'rotate'; pivotX: number; pivotY: number; startAngle: number; initialDeg: number }
@@ -405,6 +416,12 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       setIsPlotPanelOpen(true);
     } else {
       setEditingPlotId(null);
+    }
+
+    if (activeTool === 'inequality') {
+      setIsIneqPanelOpen(true);
+    } else {
+      setEditingIneqId(null);
     }
 
     if (activeTool === 'transform') {
@@ -3811,6 +3828,36 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       return;
     }
 
+    if (dragInfo.kind === 'inequality_handle') {
+      const iq = (state.inequalities ?? []).find((i) => i.id === dragInfo.id);
+      if (iq) {
+        const ax =
+          (iq.axesId ? (state.axes ?? []).find((a) => a.id === iq.axesId) : undefined) ??
+          state.axes?.[0];
+        if (ax) {
+          const m = worldToAxesMath(ax, rawW.wx, rawW.wy);
+          const snap = (v: number) => round2(Math.round(v * 4) / 4);
+          const nextIq = inequalityFromHandleDrag(
+            iq,
+            dragInfo.handleIndex,
+            { x: snap(m.x), y: snap(m.y) },
+            ax
+          );
+          onChangeState(
+            recomputeConstraints({
+              ...state,
+              inequalities: (state.inequalities ?? []).map((item) =>
+                item.id === iq.id ? nextIq : item
+              ),
+            }),
+            false
+          );
+          if (!dragInfo.moved) setDragInfo({ ...dragInfo, moved: true });
+        }
+      }
+      return;
+    }
+
     if (dragInfo.kind === 'axes_label') {
       let dx = dragInfo.startDx + (e.clientX - dragInfo.startClientX);
       let dy = dragInfo.startDy + (e.clientY - dragInfo.startClientY);
@@ -3936,7 +3983,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         dragInfo.kind === 'axes_unit_y' ||
         dragInfo.kind === 'axes_bound' ||
         dragInfo.kind === 'axes_label' ||
-        dragInfo.kind === 'plot_label'
+        dragInfo.kind === 'plot_label' ||
+        dragInfo.kind === 'inequality_handle'
       ) {
         wasMoved = dragInfo.moved;
         if (dragInfo.moved) {
@@ -4444,6 +4492,67 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                   height="6"
                   patternUnits="userSpaceOnUse"
                   patternTransform="rotate(45)"
+                >
+                  <line
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="6"
+                    stroke={fillCol}
+                    strokeWidth={1.35}
+                    strokeOpacity={strokeOp}
+                  />
+                </pattern>
+              );
+            })}
+          {(state.inequalities ?? [])
+            .filter((iq) => !iq.hidden && (iq.fillStyle ?? 'hatch_ne') !== 'solid')
+            .map((iq) => {
+              const fillCol = iq.color || '#2563eb';
+              const style = iq.fillStyle ?? 'hatch_ne';
+              const strokeOp = 0.7;
+              if (style === 'dots') {
+                return (
+                  <pattern
+                    key={`ineq_hatch_${iq.id}`}
+                    id={`ineq-hatch-${iq.id}`}
+                    width="8"
+                    height="8"
+                    patternUnits="userSpaceOnUse"
+                  >
+                    <circle cx="2" cy="2" r="1.2" fill={fillCol} fillOpacity={strokeOp} />
+                  </pattern>
+                );
+              }
+              if (style === 'hatch_cross') {
+                return (
+                  <pattern
+                    key={`ineq_hatch_${iq.id}`}
+                    id={`ineq-hatch-${iq.id}`}
+                    width="8"
+                    height="8"
+                    patternUnits="userSpaceOnUse"
+                  >
+                    <path
+                      d="M0 0 H8 M0 0 V8"
+                      stroke={fillCol}
+                      strokeWidth={1.1}
+                      strokeOpacity={strokeOp}
+                      fill="none"
+                    />
+                  </pattern>
+                );
+              }
+              const rot =
+                style === 'hatch_nw' ? -45 : style === 'hatch_h' ? 0 : style === 'hatch_v' ? 90 : 45;
+              return (
+                <pattern
+                  key={`ineq_hatch_${iq.id}`}
+                  id={`ineq-hatch-${iq.id}`}
+                  width="6"
+                  height="6"
+                  patternUnits="userSpaceOnUse"
+                  patternTransform={`rotate(${rot})`}
                 >
                   <line
                     x1="0"
@@ -5100,6 +5209,84 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                   />
                 );
               })}
+            </g>
+          );
+        })}
+
+        {/* Linear inequality regions (ax+by+c ? 0) */}
+        {(state.inequalities ?? []).map((iq) => {
+          if (iq.hidden && !showHiddenPreview) return null;
+          const ax =
+            (iq.axesId ? state.axes?.find((a) => a.id === iq.axesId) : undefined) ??
+            state.axes?.[0];
+          if (!ax) return null;
+          const polyMath = shadePolygonForInequality(iq, ax.xMin, ax.xMax, ax.yMin, ax.yMax);
+          const ends = clipLineToBox(iq.a, iq.b, iq.c, ax.xMin, ax.xMax, ax.yMin, ax.yMax);
+          const clipAttr = `url(#tikz-axes-clip-${ax.id})`;
+          const strict = operatorIsStrict(iq.operator);
+          const col = iq.color || '#2563eb';
+          const showLabel = iq.labelVisible !== false;
+          const fillStyle = iq.fillStyle ?? 'hatch_ne';
+          const isSolid = fillStyle === 'solid';
+          const fillOp = iq.opacity ?? (isSolid ? 0.28 : 1);
+          const toScreen = (mx: number, my: number) => {
+            const w = axesMathToWorld(ax, mx, my);
+            return worldToScreen(w.x, w.y);
+          };
+          const polyPts = polyMath
+            .map((p) => {
+              const s = toScreen(p.x, p.y);
+              return `${s.sx.toFixed(2)},${s.sy.toFixed(2)}`;
+            })
+            .join(' ');
+          const linePts =
+            ends.length >= 2
+              ? [toScreen(ends[0].x, ends[0].y), toScreen(ends[1].x, ends[1].y)]
+              : null;
+          const mid =
+            ends.length >= 2
+              ? toScreen((ends[0].x + ends[1].x) / 2, (ends[0].y + ends[1].y) / 2)
+              : null;
+          return (
+            <g
+              key={iq.id}
+              opacity={iq.hidden ? 0.25 : 1}
+              data-editor-ui={iq.hidden ? 'true' : undefined}
+            >
+              {polyPts && (
+                <polygon
+                  points={polyPts}
+                  fill={isSolid ? col : `url(#ineq-hatch-${iq.id})`}
+                  fillOpacity={isSolid ? fillOp : 1}
+                  stroke="none"
+                  clipPath={clipAttr}
+                  className="pointer-events-none"
+                />
+              )}
+              {linePts && (
+                <line
+                  x1={linePts[0].sx}
+                  y1={linePts[0].sy}
+                  x2={linePts[1].sx}
+                  y2={linePts[1].sy}
+                  stroke={col}
+                  strokeWidth={2}
+                  strokeDasharray={strict ? '6 4' : undefined}
+                  clipPath={clipAttr}
+                  className="pointer-events-none"
+                />
+              )}
+              {showLabel && mid && (
+                <text
+                  x={mid.sx + 6}
+                  y={mid.sy - 6}
+                  fill={col}
+                  fontSize={11}
+                  className="pointer-events-none select-none"
+                >
+                  {formatInequalityLabel(iq)}
+                </text>
+              )}
             </g>
           );
         })}
@@ -6633,6 +6820,37 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
           >
             <LineChart className="w-3.5 h-3.5 text-blue-600" />
             <span>Mở bảng đồ thị</span>
+          </button>
+        )
+      )}
+
+      {/* Inequality solution-region panel */}
+      {!is3DMode && activeTool === 'inequality' && (
+        isIneqPanelOpen ? (
+          <InequalityPanel
+            state={state}
+            onChangeState={onChangeState}
+            editingId={editingIneqId}
+            onChangeEditingId={setEditingIneqId}
+            onClose={() => {
+              setEditingIneqId(null);
+              setIsIneqPanelOpen(false);
+              onSelectTool('select');
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setIsIneqPanelOpen(true);
+              onSelectTool('inequality');
+            }}
+            className={`absolute ${
+              toolHint ? 'top-14' : 'top-3'
+            } left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer`}
+          >
+            <Shapes className="w-3.5 h-3.5 text-blue-600" />
+            <span>Mở bảng miền nghiệm BPT</span>
           </button>
         )
       )}

@@ -162,10 +162,17 @@ Critical: x=−1 (max, f(−1)=−4), x=5 (min, f(5)=8), pole x=2
 \\end{tikzpicture}
 
 MODULE 3 — MIỀN NGHIỆM HỆ BẤT PHƯƠNG TRÌNH (Feasible Region)
-Trigger: "miền nghiệm", "hệ bất phương trình", "feasible region", "quy hoạch tuyến tính", "linear programming"
+Trigger: "miền nghiệm", "hệ bất phương trình", "feasible region", "quy hoạch tuyến tính", "linear programming", "ax+by", "x >= 0", "biểu diễn miền nghiệm"
 REQUIRED: %!<\\usetikzlibrary{patterns,calc}>
 
-STEP 1 — Drawing strategy: shade feasible region with light fill
+Vietnamese textbook style (preferred for SGK):
+- Hatch NON-solution region with pattern=north east lines (gạch bỏ miền không nghiệm).
+- Boundary solid for ≥/≤, dashed for >/<.
+- Clip all fills to axis box: \\begin{scope}\\clip(xmin,ymin) rectangle (xmax,ymax); ... \\end{scope}
+- Systems: hatch each constraint's non-solution; remaining unshaded region is the solution.
+
+STEP 1 — Drawing strategy: shade feasible region with light fill OR hatch non-solution
+\\fill[pattern=north east lines, pattern color=blue!60, opacity=0.55] ...;
 \\fill[green!20, opacity=0.6] (v1)--(v2)--(v3)--...--cycle;
 
 STEP 2 — Drawing rules:

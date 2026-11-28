@@ -48,6 +48,7 @@ export type DrawingTool =
   | 'axes'
   | 'plot'
   | 'plot_point_perp'
+  | 'inequality'
   | 'label'
   | 'perpendicular'
   | 'parallel'
@@ -66,7 +67,8 @@ export type SelectableTarget =
   | { type: 'label'; id: string }
   | { type: 'edgeLabel'; id: string }
   | { type: 'axes'; id: string }
-  | { type: 'plot'; id: string };
+  | { type: 'plot'; id: string }
+  | { type: 'inequality'; id: string };
 
 export type SelectionTarget = SelectableTarget | null;
 
@@ -291,6 +293,42 @@ export interface TikzPlotFill {
   hidden?: boolean;
 }
 
+/** Linear inequality ax + by + c ? 0 (2 variables) for solution-region shading */
+export type InequalityOperator = '>=' | '<=' | '>' | '<';
+/** exclude = hatch non-solution (VN textbook default); include = hatch solution region */
+export type InequalityShadeMode = 'exclude' | 'include';
+/** How the shaded region is drawn */
+export type InequalityFillStyle =
+  | 'solid'
+  | 'hatch_ne'
+  | 'hatch_nw'
+  | 'hatch_h'
+  | 'hatch_v'
+  | 'hatch_cross'
+  | 'dots';
+
+export interface TikzInequality {
+  id: string;
+  a: number;
+  b: number;
+  c: number;
+  operator: InequalityOperator;
+  shadeMode: InequalityShadeMode;
+  color: string;
+  /** solid fill or a hatch/dot pattern (default hatch_ne) */
+  fillStyle?: InequalityFillStyle;
+  /** Fill / pattern opacity 0–1 (default ~0.35 solid, ~0.55 hatch) */
+  opacity?: number;
+  axesId?: string;
+  /** Optional control handles on the boundary line (math coords); auto-derived if omitted */
+  handle1?: { x: number; y: number };
+  handle2?: { x: number; y: number };
+  label?: string;
+  /** Show equation text next to the boundary line (default true) */
+  labelVisible?: boolean;
+  hidden?: boolean;
+}
+
 export interface TikzVariationTable {
   id: string;
   columns: string[];
@@ -368,6 +406,8 @@ export interface TikzSceneState {
   axes?: TikzAxes[];
   plots?: TikzPlotCurve[];
   plotFills?: TikzPlotFill[];
+  /** Linear inequalities ax+by+c ? 0 for solution-region shading (systems supported) */
+  inequalities?: TikzInequality[];
   variationTables?: TikzVariationTable[];
   scene3D?: Tikz3DScene;
 }

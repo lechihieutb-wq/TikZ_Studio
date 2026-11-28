@@ -16,6 +16,7 @@ import {
   TikzLabel,
   PlotFillPattern,
   TikzPic,
+  TikzInequality,
   TikzPlotCurve,
   TikzPlotFill,
   TikzPoint,
@@ -41,6 +42,13 @@ import { inferFacesFrom3D, project3DSceneTo2DState, scene3DToTikz } from './geom
 import { hexToTikzColor, tikzColorToHex } from './tikzColors';
 import { evalTikzMath, expandForeachItems, VarEnv } from './tikzMath';
 import { buildTikzFontOption, parseTikzFontOption } from './labelTypography';
+import {
+  clipLineToBox,
+  formatInequalityLabel,
+  inequalityFillTikzOpts,
+  operatorIsStrict,
+  shadePolygonForInequality,
+} from './inequalities';
 
 const VALID_LABEL_POSITIONS = new Set<LabelPosition>([
   'above',
@@ -600,6 +608,69 @@ function emitAxesBlock(
   return lines;
 }
 
+function emitInequalitiesBlock(
+  ineqs: TikzInequality[],
+  axesList: TikzAxes[],
+  state: TikzSceneState
+): string[] {
+  const lines: string[] = [];
+  const ax =
+    axesList[0] ??
+    state.axes?.[0] ??
+    createDefaultTikzAxes(-1, 6, -1, 5);
+  const xMin = ax.xMin;
+  const xMax = ax.xMax;
+  const yMin = ax.yMin;
+  const yMax = ax.yMax;
+  const shiftStr = `(${formatNum(ax.originX)}, ${formatNum(ax.originY)})`;
+  lines.push(
+    `  \\begin{scope}[shift={${shiftStr}}, x=${formatNum(ax.unitX)}cm, y=${formatNum(ax.unitY)}cm]`
+  );
+  lines.push(
+    `    \\def\\xmin{${formatNum(xMin)}} \\def\\xmax{${formatNum(xMax)}} \\def\\ymin{${formatNum(yMin)}} \\def\\ymax{${formatNum(yMax)}}`
+  );
+  lines.push('    \\begin{scope}');
+  lines.push(
+    `      \\clip (\\xmin,\\ymin) rectangle (\\xmax,\\ymax);`
+  );
+
+  for (const iq of ineqs) {
+    const poly = shadePolygonForInequality(iq, xMin, xMax, yMin, yMax);
+    const col = hexToTikzColor(iq.color || '#2563eb');
+    if (poly.length >= 3) {
+      const path = poly.map((p) => `(${formatNum(p.x)},${formatNum(p.y)})`).join('--');
+      const style = iq.fillStyle ?? 'hatch_ne';
+      const defOp = style === 'solid' ? 0.28 : 0.55;
+      const fillOpts = inequalityFillTikzOpts(style, col, iq.opacity ?? defOp);
+      lines.push(`      \\fill[${fillOpts}] ${path}--cycle;`);
+    }
+    const ends = clipLineToBox(iq.a, iq.b, iq.c, xMin, xMax, yMin, yMax);
+    if (ends.length >= 2) {
+      const style = operatorIsStrict(iq.operator) ? 'dashed, thick' : 'thick';
+      lines.push(
+        `      \\draw[${col}, ${style}] (${formatNum(ends[0].x)},${formatNum(ends[0].y)}) -- (${formatNum(ends[1].x)},${formatNum(ends[1].y)});`
+      );
+    }
+  }
+
+  lines.push('    \\end{scope}');
+  // Boundary labels outside clip so text is readable
+  for (const iq of ineqs) {
+    if (iq.labelVisible === false) continue;
+    const ends = clipLineToBox(iq.a, iq.b, iq.c, xMin, xMax, yMin, yMax);
+    if (ends.length >= 2) {
+      const mx = (ends[0].x + ends[1].x) / 2;
+      const my = (ends[0].y + ends[1].y) / 2;
+      const lbl = formatInequalityLabel(iq).replace(/>=/g, '\\geq ').replace(/<=/g, '\\leq ');
+      lines.push(
+        `    \\node[font=\\tiny, ${hexToTikzColor(iq.color || '#2563eb')}] at (${formatNum(mx)},${formatNum(my)}) {$${lbl}$};`
+      );
+    }
+  }
+  lines.push('  \\end{scope}');
+  return lines;
+}
+
 export function stateToTikz(state: TikzSceneState): string {
   if (state.scene3D) {
     return scene3DToTikz(state.scene3D, state);
@@ -625,9 +696,9 @@ export function stateToTikz(state: TikzSceneState): string {
 
   const directives: string[] = [];
   const hasPics = (state.pics?.length ?? 0) > 0;
-  const hasHatchFill = (state.plotFills ?? []).some(
-    (pf) => !pf.hidden && pf.pattern === 'hatch'
-  );
+  const hasIneq = (state.inequalities ?? []).some((iq) => !iq.hidden);
+  const hasHatchFill =
+    (state.plotFills ?? []).some((pf) => !pf.hidden && pf.pattern === 'hatch') || hasIneq;
   if (hasPics && hasHatchFill) {
     directives.push('%!<\\usetikzlibrary{angles,quotes,calc,intersections,patterns}>');
   } else if (hasPics) {
@@ -687,6 +758,12 @@ export function stateToTikz(state: TikzSceneState): string {
     });
     for (const pf of attachedFills) attachedFillIds.add(pf.id);
     lines.push(...emitAxesBlock(ax, attached, attachedFills, allPlots));
+  }
+
+  // Linear inequalities (solution / non-solution hatch regions)
+  const visibleIneqs = (state.inequalities ?? []).filter((iq) => !iq.hidden);
+  if (visibleIneqs.length > 0) {
+    lines.push(...emitInequalitiesBlock(visibleIneqs, visibleAxes, state));
   }
 
   // Unattached standalone function plots & fills

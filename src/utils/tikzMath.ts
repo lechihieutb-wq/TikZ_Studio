@@ -45,7 +45,13 @@ export function evalTikzMath(
     );
   }
 
-  // Convert ^ to ** for exponentiation (handle negative bases cleanly like (-2)^2)
+  // Convert ^ to ** for exponentiation.
+  // JS forbids unary +/- immediately before ** (SyntaxError on `-x**3`),
+  // so rewrite `-x^3` / `+x^2` into `-(x**3)` / `+(x**2)`.
+  expr = expr.replace(
+    /(^|[^A-Za-z0-9_)\]])([+\-])\s*([A-Za-z_][A-Za-z0-9_]*|\([^()]*\))\s*\^\s*(\([^()]*\)|[A-Za-z_][A-Za-z0-9_]*|\d+(?:\.\d+)?)/g,
+    '$1$2($3**$4)'
+  );
   expr = expr.replace(/\^/g, '**');
 
   // Allowed identifiers check before evaluating

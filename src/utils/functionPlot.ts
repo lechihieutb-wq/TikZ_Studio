@@ -66,6 +66,14 @@ export function normalizeUserFunctionExpr(
     .replace(/π/g, 'pi')
     .replace(/√\s*\(/g, 'sqrt(');
 
+  // Fix common power typos from keyboard input:
+  //   -^x3  /  -^x^3  →  -x^3
+  //   ^x2             →  x^2
+  //   x3  (after ^ missing) is NOT rewritten; user should write x^3
+  expr = expr.replace(/\^\s*([A-Za-z])\s*\^\s*(\d+)/g, '$1^$2'); // ^x^3 → x^3
+  expr = expr.replace(/\^\s*([A-Za-z])(\d+)/g, '$1^$2'); // ^x3 → x^3
+  expr = expr.replace(/\^\s*([A-Za-z])\b/g, '$1'); // lone ^x → x (rare)
+
   // Convert |...| into abs(...)
   while (/\|([^|]+)\|/.test(expr)) {
     expr = expr.replace(/\|([^|]+)\|/g, 'abs($1)');

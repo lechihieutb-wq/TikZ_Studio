@@ -92,6 +92,8 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
   const [color, setColor] = useState<string>('#2563eb');
   const [style, setStyle] = useState<SegmentStyle>('solid');
   const [clipToBox, setClipToBox] = useState<boolean>(true);
+  /** When true, plot only on [xmin, xmax] segment; when false, plot on full axes x-range. */
+  const [restrictDomain, setRestrictDomain] = useState<boolean>(false);
   const [includeAxes, setIncludeAxes] = useState<boolean>(true);
   const [includeCurveLabel, setIncludeCurveLabel] = useState<boolean>(true);
   const [labelTextInput, setLabelTextInput] = useState<string>('');
@@ -456,14 +458,35 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
   };
 
   const commitFormSubmit = (forceCreateNew = false) => {
-    const xmin = parsePlotDomainBound(xminInput);
-    const xmax = parsePlotDomainBound(xmaxInput);
+    const axXMin = parsePlotDomainBound(axXMinInput);
+    const axXMax = parsePlotDomainBound(axXMaxInput);
+    const segXMin = parsePlotDomainBound(xminInput);
+    const segXMax = parsePlotDomainBound(xmaxInput);
     const ymin = parsePlotDomainBound(yminInput);
     const ymax = parsePlotDomainBound(ymaxInput);
 
-    if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmin >= xmax) {
-      setErrorMsg('Đoạn x không hợp lệ (cần x đầu < x cuối, vd: 1 → 2).');
-      return;
+    // Default: plot on full axes x-range. Only restrict when user enables "Chỉ vẽ trên đoạn".
+    let xmin: number;
+    let xmax: number;
+    if (restrictDomain && plotMode === 'cartesian') {
+      xmin = segXMin;
+      xmax = segXMax;
+      if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmin >= xmax) {
+        setErrorMsg('Đoạn x không hợp lệ (cần x đầu < x cuối, vd: 1 → 2).');
+        return;
+      }
+    } else {
+      // Prefer axes frame; fall back to segment inputs; finally to defaults
+      if (Number.isFinite(axXMin) && Number.isFinite(axXMax) && axXMin < axXMax) {
+        xmin = axXMin;
+        xmax = axXMax;
+      } else if (Number.isFinite(segXMin) && Number.isFinite(segXMax) && segXMin < segXMax) {
+        xmin = segXMin;
+        xmax = segXMax;
+      } else {
+        xmin = -4;
+        xmax = 4;
+      }
     }
 
     if (clipToBox && (!Number.isFinite(ymin) || !Number.isFinite(ymax) || ymin >= ymax)) {
@@ -472,7 +495,28 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
     }
 
     const targetExisting = !forceCreateNew ? editingPlot : null;
-    const built = buildPlotPayloadFromForm(xmin, xmax, ymin, ymax, targetExisting);
+    let built = buildPlotPayloadFromForm(xmin, xmax, ymin, ymax, targetExisting);
+
+    // If restricted segment has no valid samples, auto-expand to axes range once
+    // (avoids false error when user left a narrow/old segment by mistake).
+    if (
+      (built.error || !built.plot) &&
+      restrictDomain &&
+      plotMode === 'cartesian' &&
+      Number.isFinite(axXMin) &&
+      Number.isFinite(axXMax) &&
+      axXMin < axXMax &&
+      (Math.abs(axXMin - xmin) > 1e-6 || Math.abs(axXMax - xmax) > 1e-6)
+    ) {
+      const retry = buildPlotPayloadFromForm(axXMin, axXMax, ymin, ymax, targetExisting);
+      if (retry.plot && !retry.error) {
+        built = retry;
+        xmin = axXMin;
+        xmax = axXMax;
+        setRestrictDomain(false);
+      }
+    }
+
     if (built.error || !built.plot) {
       setErrorMsg(built.error || 'Không thể vẽ đồ thị này.');
       return;
@@ -576,23 +620,57 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
     const axXMax = parsePlotDomainBound(axXMaxInput);
     const axYMin = parsePlotDomainBound(axYMinInput);
     const axYMax = parsePlotDomainBound(axYMaxInput);
-    const xmin = parsePlotDomainBound(xminInput);
-    const xmax = parsePlotDomainBound(xmaxInput);
+    const segXMin = parsePlotDomainBound(xminInput);
+    const segXMax = parsePlotDomainBound(xmaxInput);
     const ymin = parsePlotDomainBound(yminInput);
     const ymax = parsePlotDomainBound(ymaxInput);
 
-    const frameXMin = Number.isFinite(axXMin) && Number.isFinite(axXMax) && axXMin < axXMax ? axXMin : xmin;
-    const frameXMax = Number.isFinite(axXMin) && Number.isFinite(axXMax) && axXMin < axXMax ? axXMax : xmax;
-    const frameYMin = Number.isFinite(axYMin) && Number.isFinite(axYMax) && axYMin < axYMax ? axYMin : ymin;
-    const frameYMax = Number.isFinite(axYMin) && Number.isFinite(axYMax) && axYMin < axYMax ? axYMax : ymax;
+    const frameXMin =
+      Number.isFinite(axXMin) && Number.isFinite(axXMax) && axXMin < axXMax
+        ? axXMin
+        : Number.isFinite(segXMin) && Number.isFinite(segXMax) && segXMin < segXMax
+          ? segXMin
+          : -4;
+    const frameXMax =
+      Number.isFinite(axXMin) && Number.isFinite(axXMax) && axXMin < axXMax
+        ? axXMax
+        : Number.isFinite(segXMin) && Number.isFinite(segXMax) && segXMin < segXMax
+          ? segXMax
+          : 4;
+    const frameYMin =
+      Number.isFinite(axYMin) && Number.isFinite(axYMax) && axYMin < axYMax
+        ? axYMin
+        : Number.isFinite(ymin) && Number.isFinite(ymax) && ymin < ymax
+          ? ymin
+          : -5;
+    const frameYMax =
+      Number.isFinite(axYMin) && Number.isFinite(axYMax) && axYMin < axYMax
+        ? axYMax
+        : Number.isFinite(ymin) && Number.isFinite(ymax) && ymin < ymax
+          ? ymax
+          : 5;
 
-    if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmin >= xmax) {
-      setErrorMsg('Đoạn x không hợp lệ (cần x đầu < x cuối, vd: 1 → 2).');
-      return;
+    // Plot domain: restricted segment only when user opts in; otherwise full axes x-range
+    let xmin: number;
+    let xmax: number;
+    if (restrictDomain && plotMode === 'cartesian') {
+      xmin = segXMin;
+      xmax = segXMax;
+      if (!Number.isFinite(xmin) || !Number.isFinite(xmax) || xmin >= xmax) {
+        setErrorMsg('Đoạn x không hợp lệ (cần x đầu < x cuối, vd: 1 → 2).');
+        return;
+      }
+    } else {
+      xmin = frameXMin;
+      xmax = frameXMax;
     }
+
     if (clipToBox && (!Number.isFinite(ymin) || !Number.isFinite(ymax) || ymin >= ymax)) {
-      setErrorMsg('Giới hạn y không hợp lệ (cần ymin < ymax).');
-      return;
+      // Fall back to frame y if clip limits invalid
+      if (!(Number.isFinite(frameYMin) && Number.isFinite(frameYMax) && frameYMin < frameYMax)) {
+        setErrorMsg('Giới hạn y không hợp lệ (cần ymin < ymax).');
+        return;
+      }
     }
     if (!Number.isFinite(frameXMin) || !Number.isFinite(frameXMax) || frameXMin >= frameXMax) {
       setErrorMsg('Trục x không hợp lệ (cần x min < x max).');
@@ -638,7 +716,22 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
 
     if (editingPlot || hasActiveExpr) {
       const targetExisting = editingPlot;
-      const built = buildPlotPayloadFromForm(xmin, xmax, ymin, ymax, targetExisting);
+      let built = buildPlotPayloadFromForm(xmin, xmax, ymin, ymax, targetExisting);
+      // Auto-expand to axes if restricted segment yields no samples
+      if (
+        (built.error || !built.plot) &&
+        restrictDomain &&
+        plotMode === 'cartesian' &&
+        (Math.abs(frameXMin - xmin) > 1e-6 || Math.abs(frameXMax - xmax) > 1e-6)
+      ) {
+        const retry = buildPlotPayloadFromForm(frameXMin, frameXMax, ymin, ymax, targetExisting);
+        if (retry.plot && !retry.error) {
+          built = retry;
+          xmin = frameXMin;
+          xmax = frameXMax;
+          setRestrictDomain(false);
+        }
+      }
       if (built.error || !built.plot) {
         setErrorMsg(built.error || 'Không thể vẽ đồ thị này.');
         return;
@@ -992,35 +1085,66 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
           </div>
         )}
 
-        {/* Domain & Range — plot only on [xmin, xmax] */}
+        {/* Domain & Range — default: full axes; optional restricted segment */}
         <div className="flex flex-col gap-1.5">
+          {plotMode === 'cartesian' && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={restrictDomain}
+                onChange={(e) => setRestrictDomain(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>Chỉ vẽ trên đoạn x (không bắt buộc)</span>
+            </label>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <div className="flex flex-col gap-1">
               <span className="text-[11px] font-medium text-slate-600">
-                {plotMode === 'parametric' ? 'Trục x' : 'Vẽ trên đoạn x'}
+                {plotMode === 'parametric'
+                  ? 'Trục x'
+                  : restrictDomain
+                    ? 'Vẽ trên đoạn x'
+                    : 'Đoạn x (tùy chọn)'}
               </span>
               <div className="flex items-center gap-1">
-                <div className="flex items-center gap-0.5 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded flex-1 min-w-0">
+                <div
+                  className={`flex items-center gap-0.5 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded flex-1 min-w-0 ${
+                    plotMode === 'cartesian' && !restrictDomain ? 'opacity-45' : ''
+                  }`}
+                >
                   <span className="text-[10px] font-serif italic text-slate-500 select-none whitespace-nowrap shrink-0">x =</span>
                   <input
                     type="text"
                     value={xminInput}
-                    onChange={(e) => setXminInput(e.target.value)}
+                    onChange={(e) => {
+                      setXminInput(e.target.value);
+                      if (plotMode === 'cartesian' && !restrictDomain) setRestrictDomain(true);
+                    }}
+                    disabled={plotMode === 'cartesian' && !restrictDomain}
                     aria-label="x min (đầu đoạn)"
-                    placeholder="1"
-                    className="w-full min-w-0 text-xs font-mono tabular-nums text-slate-900 bg-transparent focus:outline-none"
+                    placeholder="-4"
+                    className="w-full min-w-0 text-xs font-mono tabular-nums text-slate-900 bg-transparent focus:outline-none disabled:cursor-not-allowed"
                   />
                 </div>
                 <span className="text-[11px] text-slate-400 shrink-0">→</span>
-                <div className="flex items-center gap-0.5 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded flex-1 min-w-0">
+                <div
+                  className={`flex items-center gap-0.5 px-1.5 py-1 bg-slate-50 border border-slate-300 focus-within:border-blue-500 rounded flex-1 min-w-0 ${
+                    plotMode === 'cartesian' && !restrictDomain ? 'opacity-45' : ''
+                  }`}
+                >
                   <span className="text-[10px] font-serif italic text-slate-500 select-none whitespace-nowrap shrink-0">x =</span>
                   <input
                     type="text"
                     value={xmaxInput}
-                    onChange={(e) => setXmaxInput(e.target.value)}
+                    onChange={(e) => {
+                      setXmaxInput(e.target.value);
+                      if (plotMode === 'cartesian' && !restrictDomain) setRestrictDomain(true);
+                    }}
+                    disabled={plotMode === 'cartesian' && !restrictDomain}
                     aria-label="x max (cuối đoạn)"
-                    placeholder="2"
-                    className="w-full min-w-0 text-xs font-mono tabular-nums text-slate-900 bg-transparent focus:outline-none"
+                    placeholder="4"
+                    className="w-full min-w-0 text-xs font-mono tabular-nums text-slate-900 bg-transparent focus:outline-none disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -1055,7 +1179,9 @@ export const FunctionPlotPanel: React.FC<FunctionPlotPanelProps> = ({
           </div>
           {plotMode === 'cartesian' && (
             <p className="text-[10px] text-slate-500 leading-snug">
-              Chỉ vẽ đồ thị trong đoạn x bạn nhập (vd: 1 → 2). Trục có thể rộng hơn.
+              {restrictDomain
+                ? 'Chỉ vẽ trong đoạn x đã chọn. Bỏ chọn ô trên để vẽ trên toàn bộ trục x.'
+                : 'Mặc định vẽ trên toàn bộ trục x. Chỉ bật «Chỉ vẽ trên đoạn» khi cần giới hạn.'}
             </p>
           )}
         </div>

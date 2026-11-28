@@ -1012,12 +1012,18 @@ function parseCoordinateExpr(
   env: VarEnv,
   namedPts: Map<string, TikzPoint>
 ): { x: number; y: number; namedRef?: string } | null {
-  const t = token.trim();
+  let t = token.trim();
+  // Strip outer $...$ (calc syntax)
+  if (t.startsWith('$') && t.endsWith('$')) {
+    t = t.slice(1, -1).trim();
+  }
+  // Named point
   if (/^[A-Za-z][A-Za-z0-9_']*$/.test(t)) {
     const existing = namedPts.get(t);
     if (existing) return { x: existing.x, y: existing.y, namedRef: existing.id };
     return null;
   }
+  // Polar: angle:radius
   const polar = t.match(/^\{?([^:]+)\}?\s*:\s*(.+)$/);
   if (polar) {
     const deg = evalTikzMath(polar[1], env, false);
@@ -1027,6 +1033,68 @@ function parseCoordinateExpr(
       return { x: round2(radVal * Math.cos(r)), y: round2(radVal * Math.sin(r)) };
     }
   }
+  // Section / midpoint: (A)!t!(B)   t can be 0.5 or 2/3
+  const secM = t.match(
+    /^\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*!\s*([0-9./]+)\s*!\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)$/
+  );
+  if (secM) {
+    const pa = namedPts.get(secM[1]);
+    const pb = namedPts.get(secM[3]);
+    if (pa && pb) {
+      const tVal = evalTikzMath(secM[2], env, false);
+      if (!Number.isNaN(tVal)) {
+        return {
+          x: round2((1 - tVal) * pa.x + tVal * pb.x),
+          y: round2((1 - tVal) * pa.y + tVal * pb.y),
+        };
+      }
+    }
+    return null;
+  }
+  // Intersection of two lines: intersection of A--B and C--D
+  const interM = t.match(
+    /^intersection\s+of\s+([A-Za-z][A-Za-z0-9_']*)\s*--\s*([A-Za-z][A-Za-z0-9_']*)\s+and\s+([A-Za-z][A-Za-z0-9_']*)\s*--\s*([A-Za-z][A-Za-z0-9_']*)$/i
+  );
+  if (interM) {
+    const pa = namedPts.get(interM[1]);
+    const pb = namedPts.get(interM[2]);
+    const pc = namedPts.get(interM[3]);
+    const pd = namedPts.get(interM[4]);
+    if (pa && pb && pc && pd) {
+      // 2D line–line intersection
+      const d1x = pb.x - pa.x,
+        d1y = pb.y - pa.y;
+      const d2x = pd.x - pc.x,
+        d2y = pd.y - pc.y;
+      const denom = d1x * d2y - d1y * d2x;
+      if (Math.abs(denom) > 1e-9) {
+        const qx = pc.x - pa.x,
+          qy = pc.y - pa.y;
+        const tt = (qx * d2y - qy * d2x) / denom;
+        return {
+          x: round2(pa.x + tt * d1x),
+          y: round2(pa.y + tt * d1y),
+        };
+      }
+    }
+    return null;
+  }
+  // Vector addition: (A)+(dx,dy) or (A)+(-1.6,0)
+  const addM = t.match(
+    /^\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*\+\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)$/
+  );
+  if (addM) {
+    const pa = namedPts.get(addM[1]);
+    if (pa) {
+      const dx = evalTikzMath(addM[2], env, false);
+      const dy = evalTikzMath(addM[3], env, false);
+      if (!Number.isNaN(dx) && !Number.isNaN(dy)) {
+        return { x: round2(pa.x + dx), y: round2(pa.y + dy) };
+      }
+    }
+    return null;
+  }
+  // Simple (x,y)
   const parts = splitTopLevelCommas(t);
   if (parts.length === 2) {
     return evalPair(parts[0], parts[1], env);
@@ -1068,14 +1136,33 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
   }
 
   // Collect every \coordinate (Name) at (EXPR);
-  // EXPR may be numeric triple or calc form $(P)!t!(Q)$
+  // EXPR may be numeric triple, calc form $(P)!t!(Q)$, or intersection of ...
+  // Use balanced parentheses so nested ( ) inside $() work.
   type RawCoord = { name: string; expr: string };
   const rawCoords: RawCoord[] = [];
-  const coordAnyRegex =
-    /\\coordinate\s*\(\s*([^)]+)\s*\)\s*at\s*\(\s*([\s\S]*?)\s*\)\s*;/g;
+  const coordStartRe = /\\coordinate\s*\(\s*([^)]+)\s*\)\s*at\s*\(/g;
   let cm: RegExpExecArray | null;
-  while ((cm = coordAnyRegex.exec(code)) !== null) {
-    rawCoords.push({ name: cm[1].trim(), expr: cm[2].trim() });
+  while ((cm = coordStartRe.exec(code)) !== null) {
+    const name = cm[1].trim();
+    const openIdx = cm.index + cm[0].length - 1; // position of the opening (
+    let depth = 0;
+    let endIdx = -1;
+    for (let i = openIdx; i < code.length; i++) {
+      if (code[i] === '(') depth++;
+      else if (code[i] === ')') {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    if (endIdx !== -1) {
+      const expr = code.slice(openIdx + 1, endIdx).trim();
+      rawCoords.push({ name, expr });
+      // Advance lastIndex past the closing );
+      coordStartRe.lastIndex = endIdx + 1;
+    }
   }
   if (rawCoords.length === 0) return null;
 
@@ -1114,18 +1201,68 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
     return { x, y, z };
   };
 
-  // Parse calc section: $(P)!t!(Q)$  →  (1-t)*P + t*Q
+  // Parse calc section: $(P)!t!(Q)$  →  (1-t)*P + t*Q   (t may be 0.5 or 2/3)
   const calcSection = (
     expr: string
   ): { a: string; t: number; b: string } | null => {
-    // Accept: $(A)!0.5!(B)$  or  (A)!0.5!(B)  or with spaces
+    // Accept: $(A)!0.5!(B)$  or  (A)!2/3!(B)  or with spaces
     const m = expr.match(
-      /^\$?\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*!\s*([0-9]*\.?[0-9]+)\s*!\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*\$?$/
+      /^\$?\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*!\s*([0-9./]+)\s*!\s*\(\s*([A-Za-z][A-Za-z0-9_']*)\s*\)\s*\$?$/
     );
     if (!m) return null;
-    const t = parseFloat(m[2]);
+    const t = evalTikzMath(m[2], {}, false);
     if (Number.isNaN(t)) return null;
     return { a: m[1], t, b: m[3] };
+  };
+
+  // Parse "intersection of A--C and B--D" (TikZ calc/intersections syntax)
+  const intersectionOf = (
+    expr: string
+  ): { a: string; b: string; c: string; d: string } | null => {
+    // Accept: intersection of A--C and B--D  (with optional spaces, optional outer $)
+    const m = expr
+      .replace(/^\$|\$$/g, '')
+      .trim()
+      .match(
+        /^intersection\s+of\s+([A-Za-z][A-Za-z0-9_']*)\s*--\s*([A-Za-z][A-Za-z0-9_']*)\s+and\s+([A-Za-z][A-Za-z0-9_']*)\s*--\s*([A-Za-z][A-Za-z0-9_']*)$/i
+      );
+    if (!m) return null;
+    return { a: m[1], b: m[2], c: m[3], d: m[4] };
+  };
+
+  // 3D line–line intersection (assumes coplanar non-parallel lines, as in planar faces)
+  const lineLineIntersect3D = (
+    A: { x: number; y: number; z: number },
+    B: { x: number; y: number; z: number },
+    C: { x: number; y: number; z: number },
+    D: { x: number; y: number; z: number }
+  ): { x: number; y: number; z: number } | null => {
+    const d1x = B.x - A.x,
+      d1y = B.y - A.y,
+      d1z = B.z - A.z;
+    const d2x = D.x - C.x,
+      d2y = D.y - C.y,
+      d2z = D.z - C.z;
+    // cross(d1, d2)
+    const cx = d1y * d2z - d1z * d2y;
+    const cy = d1z * d2x - d1x * d2z;
+    const cz = d1x * d2y - d1y * d2x;
+    const cnorm2 = cx * cx + cy * cy + cz * cz;
+    if (cnorm2 < 1e-12) return null; // parallel or coincident
+    // (C - A)
+    const qx = C.x - A.x,
+      qy = C.y - A.y,
+      qz = C.z - A.z;
+    // t = dot( cross(C-A, d2), cross(d1,d2) ) / |cross(d1,d2)|^2
+    const cross_q_d2_x = qy * d2z - qz * d2y;
+    const cross_q_d2_y = qz * d2x - qx * d2z;
+    const cross_q_d2_z = qx * d2y - qy * d2x;
+    const t = (cross_q_d2_x * cx + cross_q_d2_y * cy + cross_q_d2_z * cz) / cnorm2;
+    return {
+      x: A.x + t * d1x,
+      y: A.y + t * d1y,
+      z: A.z + t * d1z,
+    };
   };
 
   // First pass: numeric points
@@ -1134,7 +1271,7 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
     if (n) addPoint(rc.name, n.x, n.y, n.z);
   }
 
-  // Iterative passes for calc-dependent points (midpoint / section formula)
+  // Iterative passes for calc-dependent points (midpoint / section formula / intersections)
   let progress = true;
   let guard = 0;
   while (progress && guard < 20) {
@@ -1142,19 +1279,37 @@ function tryParse3DTikz(code: string): TikzSceneState | null {
     guard++;
     for (const rc of rawCoords) {
       if (ptByName.has(rc.name)) continue;
+
+      // Midpoint / section: $(P)!t!(Q)$
       const sec = calcSection(rc.expr);
-      if (!sec) continue;
-      const pa = ptByName.get(sec.a);
-      const pb = ptByName.get(sec.b);
-      if (!pa || !pb) continue;
-      const t = sec.t;
-      addPoint(
-        rc.name,
-        (1 - t) * pa.x + t * pb.x,
-        (1 - t) * pa.y + t * pb.y,
-        (1 - t) * pa.z + t * pb.z
-      );
-      progress = true;
+      if (sec) {
+        const pa = ptByName.get(sec.a);
+        const pb = ptByName.get(sec.b);
+        if (!pa || !pb) continue;
+        const t = sec.t;
+        addPoint(
+          rc.name,
+          (1 - t) * pa.x + t * pb.x,
+          (1 - t) * pa.y + t * pb.y,
+          (1 - t) * pa.z + t * pb.z
+        );
+        progress = true;
+        continue;
+      }
+
+      // Intersection of two lines: intersection of A--B and C--D
+      const inter = intersectionOf(rc.expr);
+      if (inter) {
+        const pa = ptByName.get(inter.a);
+        const pb = ptByName.get(inter.b);
+        const pc = ptByName.get(inter.c);
+        const pd = ptByName.get(inter.d);
+        if (!pa || !pb || !pc || !pd) continue;
+        const pt = lineLineIntersect3D(pa, pb, pc, pd);
+        if (!pt) continue;
+        addPoint(rc.name, pt.x, pt.y, pt.z);
+        progress = true;
+      }
     }
   }
 
@@ -1776,17 +1931,39 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
       continue;
     }
 
-    // \coordinate (A) at (x, y);
-    const coordM = line.match(
-      /^\\coordinate\s*\(\s*([^)]+)\s*\)\s*at\s*\(\s*([^)]+)\s*\)\s*;/
-    );
-    if (coordM) {
-      const name = coordM[1].trim();
-      const xy = parseCoordinateExpr(coordM[2], env, namedPts);
-      if (xy) {
-        const ax = detectedAxes;
-        const w = ax ? axesMathToWorld(ax, xy.x, xy.y) : xy;
-        findOrCreatePoint(w.x, w.y, name, 'above', '#0f172a', false);
+    // \coordinate (A) at (EXPR);  — EXPR may contain nested parentheses / calc
+    if (/^\\coordinate\s*\(/.test(line)) {
+      // Extract name: \coordinate (Name)
+      const nameM = line.match(/^\\coordinate\s*\(\s*([^)]+)\s*\)/);
+      if (nameM) {
+        const name = nameM[1].trim();
+        // Find the keyword " at " (with spaces) after the name to avoid matching inside "coordinate"
+        const afterName = line.slice(nameM.index! + nameM[0].length);
+        const atMatch = afterName.match(/\bat\s*\(/);
+        if (atMatch && atMatch.index !== undefined) {
+          const openParen = nameM.index! + nameM[0].length + atMatch.index + atMatch[0].length - 1;
+          let depth = 0;
+          let endIdx = -1;
+          for (let i = openParen; i < line.length; i++) {
+            if (line[i] === '(') depth++;
+            else if (line[i] === ')') {
+              depth--;
+              if (depth === 0) {
+                endIdx = i;
+                break;
+              }
+            }
+          }
+          if (endIdx !== -1) {
+            const expr = line.slice(openParen + 1, endIdx).trim();
+            const xy = parseCoordinateExpr(expr, env, namedPts);
+            if (xy) {
+              const ax = detectedAxes;
+              const w = ax ? axesMathToWorld(ax, xy.x, xy.y) : xy;
+              findOrCreatePoint(w.x, w.y, name, 'above', '#0f172a', false);
+            }
+          }
+        }
       }
       continue;
     }
@@ -2116,57 +2293,127 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
       continue;
     }
 
-    // \draw[opts] (A) -- (B) [-- (C)] [node[opts]{lbl}];
-    const drawChainM = line.match(
-      /^\\draw\s*(?:\[([^\]]*)\])?\s*((?:\([^)]+\)\s*--\s*)+\([^)]+\))\s*(?:node\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\})?\s*;/
-    );
-    if (drawChainM) {
-      const opts = drawChainM[1] || '';
-      const verts = [...drawChainM[2].matchAll(/\(\s*([^)]+)\s*\)/g)].map((m) => m[1].trim());
+    // \draw[opts]  one or more chains of the form (P)--(Q)--(R)  or  ($(S)+(...)$)--(...)
+    // Also accepts multiple independent chains on the same line, and optional node{...}
+    if (/^\\draw\b/.test(line) && line.includes('--')) {
+      // Extract options
+      let opts = '';
+      let bodyStart = 5; // after \draw
+      if (line[bodyStart] === '[') {
+        let depth = 0;
+        for (let i = bodyStart; i < line.length; i++) {
+          if (line[i] === '[') depth++;
+          else if (line[i] === ']') {
+            depth--;
+            if (depth === 0) {
+              opts = line.slice(bodyStart + 1, i);
+              bodyStart = i + 1;
+              break;
+            }
+          }
+        }
+      }
+      const body = line.slice(bodyStart).replace(/;\s*$/, '').trim();
+      // Optional trailing node[...]{text}
+      let nodeOpts = '';
+      let nodeText = '';
+      const nodeMatch = body.match(/\s*node\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}\s*$/);
+      let pathBody = body;
+      if (nodeMatch) {
+        nodeOpts = nodeMatch[1] || '';
+        nodeText = nodeMatch[2] || '';
+        pathBody = body.slice(0, nodeMatch.index).trim();
+      }
+
       const style = parseLineStyleFromOpts(opts);
       const color = parseColorFromOpts(opts, '#0f172a');
       const arrow = parseArrowFromOpts(opts);
       const { thickness, lineWidthPt } = parseThicknessFromOpts(opts);
 
-      const resolvedPts: TikzPoint[] = [];
-      for (const v of verts) {
-        const existing = namedPts.get(v);
-        if (existing) {
-          resolvedPts.push(existing);
-        } else {
-          const xy = parseCoordinateExpr(v, env, namedPts);
-          if (xy) {
-            const w = detectedAxes ? axesMathToWorld(detectedAxes, xy.x, xy.y) : xy;
-            resolvedPts.push(findOrCreatePoint(w.x, w.y, undefined, 'above', '#0f172a', true));
+      // Find all chains: sequences of (EXPR)--(EXPR)--...
+      // EXPR can be a name or a full calc expression; we extract balanced (...)
+      const extractBalancedGroups = (s: string): { start: number; end: number; content: string }[] => {
+        const groups: { start: number; end: number; content: string }[] = [];
+        let i = 0;
+        while (i < s.length) {
+          if (s[i] === '(') {
+            let depth = 0;
+            const start = i;
+            for (; i < s.length; i++) {
+              if (s[i] === '(') depth++;
+              else if (s[i] === ')') {
+                depth--;
+                if (depth === 0) {
+                  groups.push({ start, end: i, content: s.slice(start + 1, i).trim() });
+                  i++;
+                  break;
+                }
+              }
+            }
+          } else {
+            i++;
+          }
+        }
+        return groups;
+      };
+
+      const groups = extractBalancedGroups(pathBody);
+      // Build chains by looking at text between groups: if connected by -- then same chain
+      const chains: string[][] = [];
+      let current: string[] = [];
+      for (let g = 0; g < groups.length; g++) {
+        current.push(groups[g].content);
+        // Look at text after this group until next group
+        if (g + 1 < groups.length) {
+          const between = pathBody.slice(groups[g].end + 1, groups[g + 1].start);
+          if (!/--/.test(between)) {
+            // independent next segment
+            if (current.length >= 2) chains.push(current);
+            current = [];
           }
         }
       }
+      if (current.length >= 2) chains.push(current);
 
-      for (let i = 0; i < resolvedPts.length - 1; i++) {
-        segments.push({
-          id: `seg_${segCounter++}`,
-          from: resolvedPts[i].id,
-          to: resolvedPts[i + 1].id,
-          style,
-          color,
-          arrow: i === resolvedPts.length - 2 ? arrow : 'none',
-          thickness,
-          lineWidthPt,
-          kind: 'segment' as SegmentKind,
-        });
-      }
-
-      if (drawChainM[4] && resolvedPts.length >= 2) {
-        const a = resolvedPts[0];
-        const b = resolvedPts[resolvedPts.length - 1];
-        edgeLabels.push({
-          id: `elbl_${elblCounter++}`,
-          text: drawChainM[4].trim(),
-          x: round2((a.x + b.x) / 2),
-          y: round2((a.y + b.y) / 2),
-          color,
-          offset: drawChainM[3] ? parseShiftOffsetFromOpts(drawChainM[3]) : undefined,
-        });
+      for (const verts of chains) {
+        const resolvedPts: TikzPoint[] = [];
+        for (const v of verts) {
+          const existing = namedPts.get(v);
+          if (existing) {
+            resolvedPts.push(existing);
+          } else {
+            const xy = parseCoordinateExpr(v, env, namedPts);
+            if (xy) {
+              const w = detectedAxes ? axesMathToWorld(detectedAxes, xy.x, xy.y) : xy;
+              resolvedPts.push(findOrCreatePoint(w.x, w.y, undefined, 'above', '#0f172a', true));
+            }
+          }
+        }
+        for (let i = 0; i < resolvedPts.length - 1; i++) {
+          segments.push({
+            id: `seg_${segCounter++}`,
+            from: resolvedPts[i].id,
+            to: resolvedPts[i + 1].id,
+            style,
+            color,
+            arrow: i === resolvedPts.length - 2 ? arrow : 'none',
+            thickness,
+            lineWidthPt,
+            kind: 'segment' as SegmentKind,
+          });
+        }
+        if (nodeText && resolvedPts.length >= 2) {
+          const a = resolvedPts[0];
+          const b = resolvedPts[resolvedPts.length - 1];
+          edgeLabels.push({
+            id: `elbl_${elblCounter++}`,
+            text: nodeText.trim(),
+            x: round2((a.x + b.x) / 2),
+            y: round2((a.y + b.y) / 2),
+            color,
+            offset: nodeOpts ? parseShiftOffsetFromOpts(nodeOpts) : undefined,
+          });
+        }
       }
       continue;
     }
@@ -2182,6 +2429,49 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
 
     if (!line.startsWith('%')) {
       warnings.push(line);
+    }
+  }
+
+  // Support common educational pattern:
+  // \foreach \p/\anch in {S/above left, A/left, ...}{ \fill (\p) circle ...; \node[\anch] at (\p) {$\p$}; }
+  // Apply label positions and ensure points are visible.
+  // Allow flexible whitespace and optional trailing commas inside the list.
+  const foreachLabelMatch = code.match(
+    /\\foreach\s+\\p\s*\/\s*\\anch\s+in\s*\{([\s\S]*?)\}/
+  );
+  if (foreachLabelMatch) {
+    for (const pair of foreachLabelMatch[1].split(',')) {
+      const cleaned = pair.replace(/%.*$/, '').trim(); // strip inline comments
+      if (!cleaned) continue;
+      const parts = cleaned.split('/').map((s) => s.trim());
+      if (parts.length < 2) continue;
+      const n = parts[0];
+      const anch = parts[1].replace(/,$/, '').trim();
+      const pt = namedPts.get(n);
+      if (pt && anch && VALID_LABEL_POSITIONS.has(anch as LabelPosition)) {
+        pt.labelPos = anch as LabelPosition;
+        pt.hidden = false;
+        filledPts.add(pt.name);
+        nodeLabeledPts.add(pt.name);
+      } else if (pt && anch) {
+        // still force visible even if anchor string is unusual
+        pt.labelPos = (anch as LabelPosition) || 'above';
+        pt.hidden = false;
+        filledPts.add(pt.name);
+        nodeLabeledPts.add(pt.name);
+      }
+    }
+  }
+
+  // Safety: any named point that appears in a segment must stay visible
+  const endpointIds = new Set<string>();
+  for (const s of segments) {
+    endpointIds.add(s.from);
+    endpointIds.add(s.to);
+  }
+  for (const pt of points) {
+    if (endpointIds.has(pt.id) && pt.name && !pt.name.startsWith('_h')) {
+      pt.hidden = false;
     }
   }
 
@@ -2271,25 +2561,78 @@ export function tikzToState(code: string): { state: TikzSceneState; warnings: st
       plotFills: plotFills.length > 0 ? plotFills : undefined,
       clipRect,
       rawPreamble: directives || undefined,
-      isRichTikz: warnings.length > 0 || rects.length > 0 || ellipses.length > 0 || pics.length > 0,
+      // Treat any successfully parsed named-coordinate figure as "rich" so that
+      // dragging points on the canvas patches the original TikZ source instead of
+      // blindly regenerating a simplified version.
+      isRichTikz:
+        warnings.length > 0 ||
+        rects.length > 0 ||
+        ellipses.length > 0 ||
+        pics.length > 0 ||
+        namedPts.size > 0,
     },
     warnings,
   };
 }
 
+/**
+ * Patch a \coordinate (Name) at (EXPR); in the original TikZ source so the
+ * left-hand code stays in sync when the user drags a point on the canvas.
+ * Handles both simple (x,y) and rich EXPR (intersection, $(A)!t!(B)$, …)
+ * by rewriting the whole "at (...)" to numeric coordinates.
+ */
 export function updateCoordinateInRichTikz(
   code: string,
   pointName: string,
   x: number,
   y: number
 ): string | null {
+  if (!pointName || pointName.startsWith('_h')) return null;
   const escaped = pointName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const coordRegex = new RegExp(
+
+  // Prefer balanced rewrite: \coordinate (Name) at (ANYTHING);
+  const startRe = new RegExp(
+    `\\\\coordinate\\s*\\(\\s*${escaped}\\s*\\)\\s*at\\s*\\(`,
+    'g'
+  );
+  let match: RegExpExecArray | null;
+  let result = code;
+  let replaced = false;
+  while ((match = startRe.exec(code)) !== null) {
+    const openIdx = match.index + match[0].length - 1; // index of '('
+    let depth = 0;
+    let endIdx = -1;
+    for (let i = openIdx; i < code.length; i++) {
+      if (code[i] === '(') depth++;
+      else if (code[i] === ')') {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    if (endIdx === -1) continue;
+    // Replace content inside the parentheses with numeric x, y
+    const before = result.slice(0, openIdx + 1);
+    const after = result.slice(endIdx);
+    // Need to map indices: result may already have been mutated if multiple matches;
+    // for safety only replace the first occurrence of this point name.
+    const originalBefore = code.slice(0, openIdx + 1);
+    const originalAfter = code.slice(endIdx);
+    result = originalBefore + `${formatNum(x)}, ${formatNum(y)}` + originalAfter;
+    replaced = true;
+    break;
+  }
+  if (replaced) return result;
+
+  // Fallback: simple (x,y) form without nested parens
+  const simpleRe = new RegExp(
     `(\\\\coordinate\\s*\\(\\s*${escaped}\\s*\\)\\s*at\\s*\\(\\s*)([^,)]+)(\\s*,\\s*)([^)]+)(\\s*\\)\\s*;)`,
     'g'
   );
-  if (coordRegex.test(code)) {
-    return code.replace(coordRegex, `$1${formatNum(x)}$3${formatNum(y)}$5`);
+  if (simpleRe.test(code)) {
+    return code.replace(simpleRe, `$1${formatNum(x)}$3${formatNum(y)}$5`);
   }
   return null;
 }

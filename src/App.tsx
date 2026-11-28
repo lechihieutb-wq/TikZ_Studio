@@ -92,34 +92,33 @@ export default function App() {
     (next: TikzSceneState, recordHistory = true) => {
       setSceneState(next);
 
+      // Keep left-hand TikZ code in sync with the figure on the right.
+      // Prefer in-place patch of \coordinate (Name) at (...) so original structure
+      // (intersection of, midpoints, comments, …) is preserved when possible.
       let nextCode: string | null = null;
       if (
         !next.scene3D &&
-        sceneState.isRichTikz &&
-        next.points.length === sceneState.points.length &&
+        (sceneState.isRichTikz || next.isRichTikz) &&
         next.segments.length === sceneState.segments.length &&
         next.circles.length === sceneState.circles.length &&
         next.polygons.length === sceneState.polygons.length &&
-        next.labels.length === sceneState.labels.length &&
         (next.plots?.length ?? 0) === (sceneState.plots?.length ?? 0) &&
-        (next.plotFills?.length ?? 0) === (sceneState.plotFills?.length ?? 0) &&
-        (next.axes?.length ?? 0) === (sceneState.axes?.length ?? 0) &&
-        next.plots === sceneState.plots &&
-        next.plotFills === sceneState.plotFills &&
-        next.axes === sceneState.axes &&
-        next.clipRect === sceneState.clipRect
+        (next.axes?.length ?? 0) === (sceneState.axes?.length ?? 0)
       ) {
+        const prevByName = new Map(
+          sceneState.points.filter((p) => p.name && !p.name.startsWith('_h')).map((p) => [p.name, p])
+        );
         let updatedCode = codeText;
         let allPatched = true;
-        for (let i = 0; i < next.points.length; i++) {
-          const prevPt = sceneState.points[i];
-          const nextPt = next.points[i];
+        let anyMoved = false;
+        for (const nextPt of next.points) {
+          if (!nextPt.name || nextPt.name.startsWith('_h')) continue;
+          const prevPt = prevByName.get(nextPt.name);
           if (
             prevPt &&
-            nextPt &&
-            (Math.abs(prevPt.x - nextPt.x) > 0.001 ||
-              Math.abs(prevPt.y - nextPt.y) > 0.001)
+            (Math.abs(prevPt.x - nextPt.x) > 0.001 || Math.abs(prevPt.y - nextPt.y) > 0.001)
           ) {
+            anyMoved = true;
             const patched = updateCoordinateInRichTikz(
               updatedCode,
               nextPt.name,
@@ -134,11 +133,12 @@ export default function App() {
             }
           }
         }
-        if (allPatched) {
+        if (anyMoved && allPatched) {
           nextCode = updatedCode;
         }
       }
 
+      // Always refresh the code pane: patched original source, or full regenerate.
       setCodeText(nextCode ?? stateToTikz(next));
       setParseWarnings([]);
 

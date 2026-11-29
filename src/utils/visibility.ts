@@ -65,6 +65,12 @@ export function isTargetHidden(
   if (target.type === 'plot') {
     return Boolean(state.plots?.find((p) => p.id === target.id)?.hidden);
   }
+  if (target.type === 'inequality') {
+    return Boolean(state.inequalities?.find((iq) => iq.id === target.id)?.hidden);
+  }
+  if (target.type === 'number_line') {
+    return Boolean(state.numberLines?.find((nl) => nl.id === target.id)?.hidden);
+  }
   return false;
 }
 
@@ -95,16 +101,12 @@ export function setTargetHidden(
     if (state.scene3D) {
       const segObj = state.segments.find((s) => s.id === target.id);
       if (segObj) {
-        const isDirect3D = target.id.startsWith('seg3d_');
-        const segKind = segObj.kind ?? 'segment';
         const next3D = {
           ...state.scene3D,
           edges: state.scene3D.edges.map((e) =>
             `seg3d_${e.id}` === target.id ||
-            (!isDirect3D &&
-              (e.kind ?? 'segment') === segKind &&
-              ((e.from === segObj.from && e.to === segObj.to) ||
-                (e.from === segObj.to && e.to === segObj.from)))
+            (e.from === segObj.from && e.to === segObj.to) ||
+            (e.from === segObj.to && e.to === segObj.from)
               ? { ...e, hidden }
               : e
           ),
@@ -174,6 +176,24 @@ export function setTargetHidden(
     };
   }
 
+  if (target.type === 'inequality') {
+    return {
+      ...state,
+      inequalities: state.inequalities?.map((iq) =>
+        iq.id === target.id ? { ...iq, hidden } : iq
+      ),
+    };
+  }
+
+  if (target.type === 'number_line') {
+    return {
+      ...state,
+      numberLines: state.numberLines?.map((nl) =>
+        nl.id === target.id ? { ...nl, hidden } : nl
+      ),
+    };
+  }
+
   return state;
 }
 
@@ -201,6 +221,8 @@ export function unhideAllObjects(state: TikzSceneState): TikzSceneState {
     axes: state.axes?.map((a) => (a.hidden ? { ...a, hidden: false } : a)),
     plots: state.plots?.map((pl) => (pl.hidden ? { ...pl, hidden: false } : pl)),
     plotFills: state.plotFills?.map((pf) => (pf.hidden ? { ...pf, hidden: false } : pf)),
+    inequalities: state.inequalities?.map((iq) => (iq.hidden ? { ...iq, hidden: false } : iq)),
+    numberLines: state.numberLines?.map((nl) => (nl.hidden ? { ...nl, hidden: false } : nl)),
   };
 
   if (nextBase.scene3D) {
@@ -232,5 +254,7 @@ export function countHiddenObjects(state: TikzSceneState): number {
   for (const a of state.axes ?? []) if (a.hidden) count++;
   for (const pl of state.plots ?? []) if (pl.hidden) count++;
   for (const pf of state.plotFills ?? []) if (pf.hidden) count++;
+  for (const iq of state.inequalities ?? []) if (iq.hidden) count++;
+  for (const nl of state.numberLines ?? []) if (nl.hidden) count++;
   return count;
 }

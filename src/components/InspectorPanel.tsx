@@ -1,8 +1,13 @@
 import React, { useRef, useState } from 'react';
 import { Check, Eye, EyeOff, GripVertical, Lock, RotateCcw, Trash2, Unlock, X } from 'lucide-react';
 import {
+  InequalityFillStyle,
+  InequalityOperator,
+  InequalityShadeMode,
   LabelFontFamily,
   LabelPosition,
+  NumberLineArrowStyle,
+  NumberLineDisplayMode,
   SegmentStyle,
   SelectableTarget,
   SelectionTarget,
@@ -15,6 +20,11 @@ import { addAxesPerpendicularsForPoint, recomputeConstraints } from '../utils/co
 import { sampleFunctionPlot, sampleParametricPlot } from '../utils/functionPlot';
 import { getCircleRadius, round2 } from '../utils/geometry';
 import { inferFacesFrom3D, project3DSceneTo2DState } from '../utils/geometry3d';
+import { formatInequalityLabel } from '../utils/inequalities';
+import {
+  defaultResultName,
+  NUMBER_LINE_ARROW_OPTIONS,
+} from '../utils/numberLines';
 import {
   COMMON_MATH_SYMBOLS,
   insertMathSymbolInText,
@@ -33,6 +43,8 @@ interface InspectorPanelProps {
   onClearSelection: () => void;
   onUpdateState: (updater: (prev: TikzSceneState) => TikzSceneState) => void;
   onDeleteSelection: () => void;
+  onEditInequality?: (id: string) => void;
+  onEditNumberLine?: (id: string) => void;
 }
 
 const LABEL_POSITIONS: { value: LabelPosition; label: string }[] = [
@@ -65,6 +77,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onClearSelection,
   onUpdateState,
   onDeleteSelection,
+  onEditInequality,
+  onEditNumberLine,
 }) => {
   const { panelRef, dragStyle, dragHandleProps, resetPosition } = usePanelDrag();
   const [activeAxLabelTab, setActiveAxLabelTab] = useState<AxisLabelKey>('originLabel');
@@ -124,6 +138,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const edgeLblIds = new Set(activeTargets.filter((t) => t.type === 'edgeLabel').map((t) => t.id));
     const axesIds = new Set(activeTargets.filter((t) => t.type === 'axes').map((t) => t.id));
     const plotIds = new Set(activeTargets.filter((t) => t.type === 'plot').map((t) => t.id));
+    const ineqIds = new Set(activeTargets.filter((t) => t.type === 'inequality').map((t) => t.id));
     const hasLineStyleTargets = segIds.size > 0 || circIds.size > 0 || plotIds.size > 0;
 
     const applyBatchColor = (hex: string) => {
@@ -151,6 +166,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           ),
           axes: prev.axes?.map((a) => (axesIds.has(a.id) ? { ...a, color: hex } : a)),
           plots: prev.plots?.map((pl) => (plotIds.has(pl.id) ? { ...pl, color: hex } : pl)),
+          inequalities: prev.inequalities?.map((iq) =>
+            ineqIds.has(iq.id) ? { ...iq, color: hex } : iq
+          ),
         };
       });
     };
@@ -520,20 +538,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     if (!seg) return null;
     const p1 = pointsMap.get(seg.from);
     const p2 = pointsMap.get(seg.to);
-    const edge3D =
-      state.scene3D?.edges.find((e) => `seg3d_${e.id}` === seg.id) ??
-      state.scene3D?.edges.find(
-        (e) =>
-          (e.kind ?? 'segment') === (seg.kind ?? 'segment') &&
-          ((e.from === seg.from && e.to === seg.to) ||
-            (e.from === seg.to && e.to === seg.from))
-      );
-    title =
-      seg.kind === 'line'
-        ? `Đường thẳng ${p1?.name ?? ''}${p2?.name ?? ''}`
-        : seg.kind === 'ray'
-        ? `Tia ${p1?.name ?? ''}${p2?.name ?? ''}`
-        : `Đoạn thẳng ${p1?.name ?? ''}${p2?.name ?? ''}`;
+    const edge3D = state.scene3D?.edges.find(
+      (e) =>
+        (e.from === seg.from && e.to === seg.to) ||
+        (e.from === seg.to && e.to === seg.from)
+    );
+    title = `Đoạn thẳng ${p1?.name ?? ''}${p2?.name ?? ''}`;
 
     const updateEdge3D = (patch: Partial<NonNullable<typeof edge3D>>) => {
       if (!edge3D) return;
@@ -1411,6 +1421,150 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </>
           )}
         </div>
+      </div>
+    );
+  } else if (selection.type === 'inequality') {
+    const iq = (state.inequalities ?? []).find((item) => item.id === selection.id);
+    if (!iq) return null;
+    title = `BPT ${formatInequalityLabel(iq)}`;
+    const updateIq = (patch: Partial<typeof iq>) =>
+      onUpdateState((prev) => ({
+        ...prev,
+        inequalities: (prev.inequalities ?? []).map((item) =>
+          item.id === iq.id ? { ...item, ...patch } : item
+        ),
+      }));
+
+    content = (
+      <div className="flex flex-nowrap items-center gap-2.5 shrink-0">
+        <select
+          value={iq.operator}
+          onChange={(e) => updateIq({ operator: e.target.value as InequalityOperator })}
+          aria-label="Dấu bất phương trình"
+          className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500 cursor-pointer"
+        >
+          <option value=">=">≥</option>
+          <option value="<=">≤</option>
+          <option value=">">&gt;</option>
+          <option value="<">&lt;</option>
+        </select>
+
+        <select
+          value={iq.shadeMode}
+          onChange={(e) => updateIq({ shadeMode: e.target.value as InequalityShadeMode })}
+          aria-label="Chế độ gạch miền"
+          className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500 cursor-pointer"
+        >
+          <option value="exclude">Gạch bỏ ngoài</option>
+          <option value="include">Tô miền nghiệm</option>
+        </select>
+
+        <select
+          value={iq.fillStyle ?? 'hatch_ne'}
+          onChange={(e) => updateIq({ fillStyle: e.target.value as InequalityFillStyle })}
+          aria-label="Kiểu tô"
+          className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500 cursor-pointer"
+        >
+          <option value="hatch_ne">Gạch /</option>
+          <option value="hatch_nw">Gạch \</option>
+          <option value="hatch_h">Gạch ngang</option>
+          <option value="hatch_v">Gạch dọc</option>
+          <option value="hatch_cross">Lưới</option>
+          <option value="dots">Chấm</option>
+          <option value="solid">Tô màu</option>
+        </select>
+
+        <label className="inline-flex items-center gap-1 text-xs text-slate-600 cursor-pointer whitespace-nowrap">
+          <input
+            type="checkbox"
+            checked={iq.labelVisible !== false}
+            onChange={(e) => updateIq({ labelVisible: e.target.checked })}
+            className="accent-blue-600 rounded cursor-pointer"
+          />
+          <span>Nhãn</span>
+        </label>
+
+        {renderColorDots(iq.color || '#2563eb', (hex) => updateIq({ color: hex }))}
+
+        {onEditInequality && (
+          <button
+            type="button"
+            onClick={() => onEditInequality(iq.id)}
+            className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded whitespace-nowrap cursor-pointer"
+          >
+            Sửa BPT
+          </button>
+        )}
+      </div>
+    );
+  } else if (selection.type === 'number_line') {
+    const nl = (state.numberLines ?? []).find((item) => item.id === selection.id);
+    if (!nl) return null;
+    title = `Trục số: ${nl.resultName || defaultResultName(nl.sets, nl.operation)}`;
+    const updateNl = (patch: Partial<typeof nl>) =>
+      onUpdateState((prev) => ({
+        ...prev,
+        numberLines: (prev.numberLines ?? []).map((item) =>
+          item.id === nl.id ? { ...item, ...patch } : item
+        ),
+      }));
+
+    content = (
+      <div className="flex flex-nowrap items-center gap-2.5 shrink-0">
+        <select
+          value={nl.displayMode}
+          onChange={(e) => updateNl({ displayMode: e.target.value as NumberLineDisplayMode })}
+          aria-label="Kiểu hiển thị trục"
+          className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500 cursor-pointer"
+        >
+          <option value="stacked">Xếp chồng</option>
+          <option value="merged">Gộp chung</option>
+        </select>
+
+        <select
+          value={nl.resultDetailMode ?? 'full'}
+          onChange={(e) =>
+            updateNl({ resultDetailMode: e.target.value as 'full' | 'result_only' })
+          }
+          aria-label="Hiển thị kết quả"
+          className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500 cursor-pointer"
+        >
+          <option value="full">Hiện đầy đủ</option>
+          <option value="result_only">Chỉ kết quả</option>
+        </select>
+
+        <select
+          value={nl.arrowStyle ?? 'stealth'}
+          onChange={(e) => updateNl({ arrowStyle: e.target.value as NumberLineArrowStyle })}
+          aria-label="Kiểu mũi tên"
+          className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500 cursor-pointer"
+        >
+          {NUMBER_LINE_ARROW_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <label className="inline-flex items-center gap-1 text-xs text-slate-600 cursor-pointer whitespace-nowrap">
+          <input
+            type="checkbox"
+            checked={nl.showSetNames !== false}
+            onChange={(e) => updateNl({ showSetNames: e.target.checked })}
+            className="accent-blue-600 rounded cursor-pointer"
+          />
+          <span>Tên tập</span>
+        </label>
+
+        {onEditNumberLine && (
+          <button
+            type="button"
+            onClick={() => onEditNumberLine(nl.id)}
+            className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded whitespace-nowrap cursor-pointer"
+          >
+            Sửa tập hợp
+          </button>
+        )}
       </div>
     );
   }

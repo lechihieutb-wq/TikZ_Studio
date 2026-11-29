@@ -11,7 +11,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  InequalityFillStyle,
+  InequalityOperator,
+  InequalityShadeMode,
   LabelPosition,
+  NumberLineArrowStyle,
+  NumberLineDisplayMode,
   SegmentArrow,
   SegmentKind,
   SegmentStyle,
@@ -26,6 +31,11 @@ import { addAxesPerpendicularsForPoint, recomputeConstraints } from '../utils/co
 import { sampleFunctionPlot, sampleParametricPlot } from '../utils/functionPlot';
 import { getCircleRadius, round2 } from '../utils/geometry';
 import { inferFacesFrom3D, project3DSceneTo2DState } from '../utils/geometry3d';
+import { formatInequalityLabel } from '../utils/inequalities';
+import {
+  defaultResultName,
+  NUMBER_LINE_ARROW_OPTIONS,
+} from '../utils/numberLines';
 import { TIKZ_PALETTE } from '../utils/tikzColors';
 import { usePanelDrag } from '../utils/usePanelDrag';
 import {
@@ -45,6 +55,8 @@ export type ContextMenuTarget =
   | { type: 'edgeLabel'; id: string }
   | { type: 'axes'; id: string }
   | { type: 'plot'; id: string }
+  | { type: 'inequality'; id: string }
+  | { type: 'number_line'; id: string }
   | { type: 'canvas'; wx: number; wy: number };
 
 export interface ContextMenuState {
@@ -753,14 +765,11 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     const p2 = pointsMap.get(seg.to);
     title = `Đoạn ${p1?.name ?? ''}${p2?.name ?? ''}`;
 
-    const edge3D =
-      state.scene3D?.edges.find((e) => `seg3d_${e.id}` === seg.id) ??
-      state.scene3D?.edges.find(
-        (e) =>
-          (e.kind ?? 'segment') === (seg.kind ?? 'segment') &&
-          ((e.from === seg.from && e.to === seg.to) ||
-            (e.from === seg.to && e.to === seg.from))
-      );
+    const edge3D = state.scene3D?.edges.find(
+      (e) =>
+        (e.from === seg.from && e.to === seg.to) ||
+        (e.from === seg.to && e.to === seg.from)
+    );
 
     const hasHalo = state.segments.some(
       (s) =>
@@ -771,11 +780,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
     const updateEdge3D = (updater: (e: NonNullable<typeof edge3D>) => NonNullable<typeof edge3D>) => {
       if (!state.scene3D || !edge3D) return;
-      const nextEdges = state.scene3D.edges.map((e) => (e.id === edge3D.id ? updater(e) : e));
       const next3D = {
         ...state.scene3D,
-        edges: nextEdges,
-        faces: inferFacesFrom3D(state.scene3D.points, nextEdges),
+        edges: state.scene3D.edges.map((e) => (e.id === edge3D.id ? updater(e) : e)),
       };
       onChangeState(project3DSceneTo2DState(next3D, state), true);
     };
@@ -817,42 +824,23 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     body = (
       <div className="p-3 flex flex-col gap-2.5">
         {edge3D && state.scene3D ? (
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
-              <span>Hiển thị trong 3D</span>
-              <select
-                value={edge3D.visibilityMode}
-                onChange={(e) =>
-                  updateEdge3D((ed) => ({
-                    ...ed,
-                    visibilityMode: e.target.value as 'auto' | 'solid' | 'dashed',
-                  }))
-                }
-                className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
-              >
-                <option value="auto">Tự động</option>
-                <option value="solid">Nét liền</option>
-                <option value="dashed">Nét đứt</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
-              <span>Dạng đường</span>
-              <select
-                value={edge3D.kind ?? 'segment'}
-                onChange={(e) =>
-                  updateEdge3D((ed) => ({
-                    ...ed,
-                    kind: e.target.value as SegmentKind,
-                  }))
-                }
-                className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
-              >
-                <option value="segment">Đoạn thẳng</option>
-                <option value="ray">Tia</option>
-                <option value="line">Đường thẳng</option>
-              </select>
-            </label>
-          </div>
+          <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+            <span>Hiển thị trong 3D</span>
+            <select
+              value={edge3D.visibilityMode}
+              onChange={(e) =>
+                updateEdge3D((ed) => ({
+                  ...ed,
+                  visibilityMode: e.target.value as 'auto' | 'solid' | 'dashed',
+                }))
+              }
+              className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+            >
+              <option value="auto">Tự động</option>
+              <option value="solid">Nét liền</option>
+              <option value="dashed">Nét đứt</option>
+            </select>
+          </label>
         ) : (
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
@@ -1618,6 +1606,153 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             true
           )
         )}
+
+        {renderVisibilityAndDeleteButtons(target)}
+      </div>
+    );
+  } else if (target.type === 'inequality') {
+    const iq = (state.inequalities ?? []).find((item) => item.id === target.id);
+    if (!iq) return null;
+    title = `BPT: ${formatInequalityLabel(iq)}`;
+    const updateIq = (patch: Partial<typeof iq>) =>
+      onChangeState(
+        {
+          ...state,
+          inequalities: (state.inequalities ?? []).map((item) =>
+            item.id === iq.id ? { ...item, ...patch } : item
+          ),
+        },
+        true
+      );
+
+    body = (
+      <div className="p-3 flex flex-col gap-2.5">
+        <div className="grid grid-cols-2 gap-2">
+          <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+            <span>Dấu BPT</span>
+            <select
+              value={iq.operator}
+              onChange={(e) => updateIq({ operator: e.target.value as InequalityOperator })}
+              className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+            >
+              <option value=">=">≥ (nét liền)</option>
+              <option value="<=">≤ (nét liền)</option>
+              <option value=">">&gt; (nét đứt)</option>
+              <option value="<">&lt; (nét đứt)</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+            <span>Miền gạch</span>
+            <select
+              value={iq.shadeMode}
+              onChange={(e) => updateIq({ shadeMode: e.target.value as InequalityShadeMode })}
+              className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+            >
+              <option value="exclude">Gạch phần loại</option>
+              <option value="include">Tô miền nghiệm</option>
+            </select>
+          </label>
+        </div>
+
+        <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+          <span>Kiểu tô / gạch</span>
+          <select
+            value={iq.fillStyle ?? 'hatch_ne'}
+            onChange={(e) => updateIq({ fillStyle: e.target.value as InequalityFillStyle })}
+            className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+          >
+            <option value="hatch_ne">Gạch / (NE)</option>
+            <option value="hatch_nw">Gạch \ (NW)</option>
+            <option value="hatch_h">Gạch ngang</option>
+            <option value="hatch_v">Gạch dọc</option>
+            <option value="hatch_cross">Lưới</option>
+            <option value="dots">Chấm</option>
+            <option value="solid">Tô màu</option>
+          </select>
+        </label>
+
+        <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={iq.labelVisible !== false}
+            onChange={(e) => updateIq({ labelVisible: e.target.checked })}
+            className="accent-blue-600 rounded cursor-pointer"
+          />
+          <span>Hiển thị nhãn phương trình</span>
+        </label>
+
+        {renderColorRow(iq.color || '#2563eb', (hex) => updateIq({ color: hex }))}
+        {renderVisibilityAndDeleteButtons(target)}
+      </div>
+    );
+  } else if (target.type === 'number_line') {
+    const nl = (state.numberLines ?? []).find((item) => item.id === target.id);
+    if (!nl) return null;
+    title = `Trục số: ${nl.resultName || defaultResultName(nl.sets, nl.operation)}`;
+    const updateNl = (patch: Partial<typeof nl>) =>
+      onChangeState(
+        {
+          ...state,
+          numberLines: (state.numberLines ?? []).map((item) =>
+            item.id === nl.id ? { ...item, ...patch } : item
+          ),
+        },
+        true
+      );
+
+    body = (
+      <div className="p-3 flex flex-col gap-2.5">
+        <div className="grid grid-cols-2 gap-2">
+          <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+            <span>Hiển thị trục</span>
+            <select
+              value={nl.displayMode}
+              onChange={(e) => updateNl({ displayMode: e.target.value as NumberLineDisplayMode })}
+              className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+            >
+              <option value="stacked">Xếp chồng</option>
+              <option value="merged">Gộp chung</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+            <span>Trục kết quả</span>
+            <select
+              value={nl.resultDetailMode ?? 'full'}
+              onChange={(e) =>
+                updateNl({ resultDetailMode: e.target.value as 'full' | 'result_only' })
+              }
+              className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+            >
+              <option value="full">Hiện đầy đủ</option>
+              <option value="result_only">Chỉ kết quả</option>
+            </select>
+          </label>
+        </div>
+
+        <label className="flex flex-col gap-1 text-[11px] font-medium text-slate-600">
+          <span>Kiểu mũi tên</span>
+          <select
+            value={nl.arrowStyle ?? 'stealth'}
+            onChange={(e) => updateNl({ arrowStyle: e.target.value as NumberLineArrowStyle })}
+            className="px-2 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-300 rounded focus:outline-none focus:border-blue-500"
+          >
+            {NUMBER_LINE_ARROW_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={nl.showSetNames !== false}
+            onChange={(e) => updateNl({ showSetNames: e.target.checked })}
+            className="accent-blue-600 rounded cursor-pointer"
+          />
+          <span>Hiện tên tập hợp</span>
+        </label>
 
         {renderVisibilityAndDeleteButtons(target)}
       </div>

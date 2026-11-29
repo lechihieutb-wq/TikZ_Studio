@@ -25,6 +25,7 @@ import {
   tikzToState,
   updateCoordinateInRichTikz,
 } from './utils/tikzParser';
+import { parseNumberLinePrompt } from './utils/numberLines';
 import {
   CodeJumpTarget,
   findTargetInTikzCode,
@@ -82,8 +83,6 @@ export default function App() {
   const [codeJumpTarget, setCodeJumpTarget] = useState<CodeJumpTarget | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('2d');
   const [panel2DOpenNonce, setPanel2DOpenNonce] = useState<number>(0);
-  const [panel3DOpenNonce, setPanel3DOpenNonce] = useState<number>(0);
-  const [plotPanelOpenNonce, setPlotPanelOpenNonce] = useState<number>(0);
   const is3DMode = workspaceMode === '3d';
   const showAxes =
     (sceneState.axes?.length ?? 0) > 0 &&
@@ -250,6 +249,12 @@ export default function App() {
         }
         for (const pl of sceneState.plots ?? []) {
           if (!pl.hidden) all.push({ type: 'plot', id: pl.id });
+        }
+        for (const iq of sceneState.inequalities ?? []) {
+          if (!iq.hidden) all.push({ type: 'inequality', id: iq.id });
+        }
+        for (const nl of sceneState.numberLines ?? []) {
+          if (!nl.hidden) all.push({ type: 'number_line', id: nl.id });
         }
         setSelectedTargets(all);
         return;
@@ -433,6 +438,36 @@ export default function App() {
     setIsAiBusy(true);
     setAiError(null);
     try {
+      // Local fast-path: Vietnamese number-line set problems
+      const nlProblem = parseNumberLinePrompt(prompt);
+      if (nlProblem) {
+        const nextState: TikzSceneState = {
+          ...sceneState,
+          numberLines: [...(sceneState.numberLines ?? []), nlProblem],
+        };
+        setSelectedTargets([]);
+        setSceneState(nextState);
+        setCodeText(stateToTikz(nextState));
+        setWorkspaceMode('2d');
+        setActiveTool('number_line');
+        setParseWarnings([]);
+        setHistory((prev) => {
+          const sliced = prev.slice(0, historyIdx + 1);
+          const updated = [...sliced, nextState].slice(-40);
+          setHistoryIdx(updated.length - 1);
+          return updated;
+        });
+        setAiMessage(
+          `Đã biểu diễn ${nlProblem.resultName || 'tập hợp'} = ${
+            (nlProblem.resultIntervals ?? []).length
+              ? 'tập kết quả trên trục số'
+              : '∅'
+          }.`
+        );
+        setIsAiBusy(false);
+        return;
+      }
+
       const res = await fetch('/api/tikz/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -579,10 +614,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => {
-              handleToggle3DMode(true);
-              setPanel3DOpenNonce((n) => n + 1);
-            }}
+            onClick={() => handleToggle3DMode(true)}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               workspaceMode === '3d'
                 ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
@@ -595,10 +627,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => {
-              handleEnterPlotMode(false);
-              setPlotPanelOpenNonce((n) => n + 1);
-            }}
+            onClick={() => handleEnterPlotMode(false)}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               workspaceMode === 'plot'
                 ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
@@ -712,8 +741,6 @@ export default function App() {
             is3DMode={is3DMode}
             isPlotMode={workspaceMode === 'plot'}
             panel2DOpenNonce={panel2DOpenNonce}
-            panel3DOpenNonce={panel3DOpenNonce}
-            plotPanelOpenNonce={plotPanelOpenNonce}
             onSpawn3DPreset={handleSpawn3DPreset}
             onJumpToCode={handleJumpToCode}
           />

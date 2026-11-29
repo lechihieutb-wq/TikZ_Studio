@@ -306,6 +306,7 @@ const TOOL_GROUPS: { title: string; tools: ToolDef[] }[] = [
       { id: 'plot', label: 'Vẽ đồ thị hàm số y = f(x)', shortcut: 'F', icon: <LineChart className="w-4 h-4" /> },
       { id: 'plot_point_perp', label: 'Điểm thuộc đồ thị & Chiếu vuông góc 2 trục', shortcut: 'K', icon: <PlotPointPerpIcon /> },
       { id: 'inequality', label: 'Miền nghiệm BPT hai ẩn (ax+by+c)', shortcut: 'N', icon: <Grid className="w-4 h-4" /> },
+      { id: 'number_line', label: 'Trục số & Tập hợp (Giao, Hợp, Hiệu, Phần bù)', shortcut: 'L', icon: <Ruler className="w-4 h-4" /> },
       { id: 'label', label: 'Ghi nhãn / Công thức', shortcut: 'T', icon: <TypeIcon className="w-4 h-4" /> },
     ],
   },

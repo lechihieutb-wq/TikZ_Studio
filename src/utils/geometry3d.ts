@@ -135,7 +135,6 @@ export function inferFacesFrom3D(
   const adj = new Map<string, Set<string>>();
   for (const p of points) adj.set(p.id, new Set());
   for (const e of edges) {
-    if (e.kind && e.kind !== 'segment') continue;
     adj.get(e.from)?.add(e.to);
     adj.get(e.to)?.add(e.from);
   }
@@ -449,9 +448,6 @@ export function project3DSceneTo2DState(
     if (edge.visibilityMode === 'dashed') {
       return { edge, isVisible: false, avgDepth };
     }
-    if (edge.kind && edge.kind !== 'segment') {
-      return { edge, isVisible: true, avgDepth };
-    }
     if (edge.isInternal) {
       return { edge, isVisible: false, avgDepth };
     }
@@ -491,13 +487,11 @@ export function project3DSceneTo2DState(
   // Detect visible edges crossing over hidden edges (or further visible edges) for white halo
   const haloEdgeIds = new Set<string>();
   for (const vis of visibleEdges) {
-    if (vis.edge.kind && vis.edge.kind !== 'segment') continue;
     const v1 = projMap.get(vis.edge.from);
     const v2 = projMap.get(vis.edge.to);
     if (!v1 || !v2) continue;
 
     for (const other of classified) {
-      if (other.edge.kind && other.edge.kind !== 'segment') continue;
       if (other.edge.id === vis.edge.id) continue;
       if (
         other.edge.from === vis.edge.from ||
@@ -537,7 +531,7 @@ export function project3DSceneTo2DState(
       color: h.edge.color || '#0f172a',
       arrow: h.edge.arrow ?? 'none',
       thickness: 'thin',
-      kind: h.edge.kind,
+      kind: h.edge.kind ?? 'segment',
       hidden: h.edge.hidden,
     });
   }
@@ -568,7 +562,7 @@ export function project3DSceneTo2DState(
       color: vis.edge.color || '#0f172a',
       arrow: vis.edge.arrow ?? 'none',
       thickness: vis.edge.thickness ?? 'thick',
-      kind: vis.edge.kind,
+      kind: vis.edge.kind ?? 'segment',
       hidden: vis.edge.hidden,
     });
   }
@@ -646,25 +640,6 @@ export function scene3DToTikz(scene3D: Tikz3DScene, state2D?: TikzSceneState): s
   const haloSegs = segs.filter((s) => s.color.toLowerCase() === '#ffffff');
   const visibleSegs = segs.filter((s) => s.style !== 'dashed' && s.color.toLowerCase() !== '#ffffff');
 
-  const formatSegEndpoints3D = (s: TikzSegment, p1: Tikz3DPoint, p2: Tikz3DPoint) => {
-    if (!s.kind || s.kind === 'segment') {
-      return `(${p1.name})--(${p2.name})`;
-    }
-    const p1_2d = pt2DMap.get(s.from);
-    const p2_2d = pt2DMap.get(s.to);
-    const dist2d =
-      p1_2d && p2_2d
-        ? Math.hypot(p2_2d.x - p1_2d.x, p2_2d.y - p1_2d.y)
-        : Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z);
-    const tExt = round2(Math.min(4, Math.max(0.25, 1.5 / Math.max(0.4, dist2d))));
-    const c1 =
-      s.kind === 'ray'
-        ? `(${p1.name})`
-        : `($(${p1.name})!${formatNum(-tExt)}!(${p2.name})$)`;
-    const c2 = `($(${p1.name})!${formatNum(round2(1 + tExt))}!(${p2.name})$)`;
-    return `${c1} -- ${c2}`;
-  };
-
   if (hiddenSegs.length > 0) {
     lines.push('');
     lines.push('  % 1. Các cạnh khuất (nét đứt)');
@@ -674,7 +649,7 @@ export function scene3DToTikz(scene3D: Tikz3DScene, state2D?: TikzSceneState): s
       if (!p1 || !p2) continue;
       const col = hexToTikzColor(s.color);
       const colOpt = col !== 'black' ? `, ${col}` : '';
-      lines.push(`  \\draw[dashed, thin${colOpt}] ${formatSegEndpoints3D(s, p1, p2)};`);
+      lines.push(`  \\draw[dashed, thin${colOpt}] (${p1.name})--(${p2.name});`);
     }
   }
 
@@ -706,7 +681,7 @@ export function scene3DToTikz(scene3D: Tikz3DScene, state2D?: TikzSceneState): s
       if (col !== 'black') opts.push(col);
       if (s.thickness && s.thickness !== 'thick') opts.push(s.thickness);
       const optStr = opts.length > 0 ? `[${opts.join(', ')}]` : '';
-      lines.push(`  \\draw${optStr} ${formatSegEndpoints3D(s, p1, p2)};`);
+      lines.push(`  \\draw${optStr} (${p1.name})--(${p2.name});`);
     }
   }
 

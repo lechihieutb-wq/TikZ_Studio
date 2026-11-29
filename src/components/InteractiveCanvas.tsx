@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, GripHorizontal } from 'lucide-react';
+import { Box, Eye, EyeOff, GripHorizontal, LineChart, Maximize2, RotateCw, Ruler, Shapes, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   DrawingTool,
   LabelFontFamily,
@@ -99,7 +99,17 @@ import {
 import { ContextMenu, ContextMenuState, ContextMenuTarget } from './ContextMenu';
 import { FunctionPlotPanel } from './FunctionPlotPanel';
 import { InequalityPanel } from './InequalityPanel';
+import { NumberLinePanel } from './NumberLinePanel';
 import { InspectorPanel } from './InspectorPanel';
+import {
+  collectIntervalTicks,
+  collectSecondarySetMarkers,
+  collectTicks,
+  complementIntervals,
+  defaultResultName,
+  getNumberLineArrowOption,
+  recomputeNumberLineProblem,
+} from '../utils/numberLines';
 import {
   clipLineToBox,
   formatInequalityLabel,
@@ -142,8 +152,6 @@ interface InteractiveCanvasProps {
   is3DMode: boolean;
   isPlotMode?: boolean;
   panel2DOpenNonce?: number;
-  panel3DOpenNonce?: number;
-  plotPanelOpenNonce?: number;
   onSpawn3DPreset?: (key: SolidPreset3DKey) => void;
   onJumpToCode?: (target: SelectableTarget, subPart?: JumpSubPart) => void;
 }
@@ -166,8 +174,6 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
   is3DMode,
   isPlotMode = false,
   panel2DOpenNonce = 0,
-  panel3DOpenNonce = 0,
-  plotPanelOpenNonce = 0,
   onSpawn3DPreset,
   onJumpToCode,
 }) => {
@@ -190,6 +196,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
   const [editingPlotId, setEditingPlotId] = useState<string | null>(null);
   const [isIneqPanelOpen, setIsIneqPanelOpen] = useState<boolean>(true);
   const [editingIneqId, setEditingIneqId] = useState<string | null>(null);
+  const [isNumberLinePanelOpen, setIsNumberLinePanelOpen] = useState<boolean>(true);
+  const [editingNumberLineId, setEditingNumberLineId] = useState<string | null>(null);
   const hiddenBarDrag = usePanelDrag();
   const pendingLeftClickRef = useRef<{
     target: SelectableTarget;
@@ -275,6 +283,26 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     }
   };
 
+  const openIneqEditorFor = (ineqId: string) => {
+    closeEditPanels();
+    onSelectTarget({ type: 'inequality', id: ineqId }, false);
+    setEditingIneqId(ineqId);
+    setIsIneqPanelOpen(true);
+    if (activeTool !== 'inequality') {
+      onSelectTool('inequality');
+    }
+  };
+
+  const openNumberLineEditorFor = (nlId: string) => {
+    closeEditPanels();
+    onSelectTarget({ type: 'number_line', id: nlId }, false);
+    setEditingNumberLineId(nlId);
+    setIsNumberLinePanelOpen(true);
+    if (activeTool !== 'number_line') {
+      onSelectTool('number_line');
+    }
+  };
+
   const handleElementLeftClick = (
     e: React.MouseEvent,
     target: SelectableTarget
@@ -304,7 +332,11 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
   };
 
   const canSelectDirectly =
-    activeTool === 'select' || activeTool === 'plot' || activeTool === 'transform';
+    activeTool === 'select' ||
+    activeTool === 'plot' ||
+    activeTool === 'transform' ||
+    activeTool === 'number_line' ||
+    activeTool === 'inequality';
 
   // Multi-step drawing & GSP construction state
   const [draftPointIds, setDraftPointIds] = useState<string[]>([]);
@@ -353,6 +385,17 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     | { kind: 'axes_label'; id: string; which: 'originLabel' | 'xLabel' | 'yLabel' | 'unitXLabel' | 'unitYLabel'; startDx: number; startDy: number; startClientX: number; startClientY: number; moved: boolean }
     | { kind: 'plot_label'; id: string; startDx: number; startDy: number; startClientX: number; startClientY: number; moved: boolean }
     | { kind: 'inequality_handle'; id: string; handleIndex: 0 | 1; startClientX: number; startClientY: number; moved: boolean }
+    | {
+        kind: 'number_line';
+        id: string;
+        startWx: number;
+        startWy: number;
+        startOriginX: number;
+        startOriginY: number;
+        startClientX: number;
+        startClientY: number;
+        moved: boolean;
+      }
     | { kind: 'pan'; startX: number; startY: number; startPanX: number; startPanY: number; moved: boolean }
     | { kind: 'orbit3d'; startX: number; startY: number; startYaw: number; startPitch: number; moved: boolean }
     | { kind: 'rotate'; pivotX: number; pivotY: number; startAngle: number; initialDeg: number }
@@ -378,6 +421,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         initialPoints3D: { id: string; x: number; y: number; z: number }[];
         initialLabels: { id: string; x: number; y: number }[];
         initialAxes: { id: string; originX: number; originY: number }[];
+        initialNumberLines: { id: string; originX: number; originY: number }[];
         moved: boolean;
       }
     | null
@@ -428,6 +472,13 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       setEditingIneqId(null);
     }
 
+    if (activeTool === 'number_line') {
+      setIsNumberLinePanelOpen(true);
+      setIsPanel2DOpen(false);
+    } else {
+      setEditingNumberLineId(null);
+    }
+
     if (activeTool === 'transform') {
       setIsTransformPanelOpen(true);
       const mode = state.transform?.mode ?? 'bake';
@@ -453,13 +504,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     if (is3DMode) {
       setIsPanel3DOpen(true);
     }
-  }, [is3DMode, panel3DOpenNonce]);
-
-  useEffect(() => {
-    if (!is3DMode && isPlotMode && activeTool === 'plot') {
-      setIsPlotPanelOpen(true);
-    }
-  }, [is3DMode, isPlotMode, activeTool, plotPanelOpenNonce]);
+  }, [is3DMode]);
 
   useEffect(() => {
     if (!is3DMode && !isPlotMode) {
@@ -772,6 +817,114 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     return null;
   };
 
+  const findInequalityAtScreen = (sx: number, sy: number) => {
+    let best: NonNullable<TikzSceneState['inequalities']>[number] | null = null;
+    let bestDist = 13;
+    for (const iq of state.inequalities ?? []) {
+      if (iq.hidden && !showHiddenPreview) continue;
+      const ax =
+        (iq.axesId ? (state.axes ?? []).find((a) => a.id === iq.axesId) : undefined) ??
+        state.axes?.[0];
+      if (!ax) continue;
+      const ends = clipLineToBox(iq.a, iq.b, iq.c, ax.xMin, ax.xMax, ax.yMin, ax.yMax);
+      if (ends.length < 2) continue;
+      const w0 = axesMathToWorld(ax, ends[0].x, ends[0].y);
+      const w1 = axesMathToWorld(ax, ends[1].x, ends[1].y);
+      const s0 = worldToScreen(w0.x, w0.y);
+      const s1 = worldToScreen(w1.x, w1.y);
+      const d = distancePointToSegmentScreen(sx, sy, s0.sx, s0.sy, s1.sx, s1.sy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = iq;
+      }
+      if (iq.labelVisible !== false) {
+        const mid = worldToScreen((w0.x + w1.x) / 2, (w0.y + w1.y) / 2);
+        const labelW = Math.max(46, formatInequalityLabel(iq).length * 7 + 12);
+        if (sx >= mid.sx + 2 && sx <= mid.sx + 2 + labelW && sy >= mid.sy - 19 && sy <= mid.sy - 1) {
+          return iq;
+        }
+      }
+    }
+    return best;
+  };
+
+  const getNumberLineScreenBounds = (nl: NonNullable<TikzSceneState['numberLines']>[number]) => {
+    const gap = nl.rowGap ?? 1.4;
+    const allTicks = collectTicks(nl);
+    const isFullResult = (nl.resultDetailMode ?? 'full') === 'full';
+    const ox = nl.originX ?? 0;
+    const oy = nl.originY ?? 0;
+    const rowDefs: { intervals: typeof nl.sets[0]['intervals']; isResult: boolean }[] = [];
+    if (nl.displayMode === 'stacked') {
+      for (const s of nl.sets) rowDefs.push({ intervals: s.intervals, isResult: false });
+      if (nl.operation !== 'single') {
+        rowDefs.push({ intervals: nl.resultIntervals ?? [], isResult: true });
+      }
+    } else if (nl.operation === 'single' && nl.sets[0]) {
+      rowDefs.push({ intervals: nl.sets[0].intervals, isResult: false });
+    } else {
+      rowDefs.push({ intervals: nl.resultIntervals ?? [], isResult: true });
+    }
+
+    let curY = oy;
+    let minSx = Infinity;
+    let maxSx = -Infinity;
+    let minSy = Infinity;
+    let maxSy = -Infinity;
+
+    for (const r of rowDefs) {
+      const y = curY;
+      const useFullTicks = r.isResult && isFullResult;
+      const rawTicks = (useFullTicks ? allTicks : collectIntervalTicks(r.intervals)).filter(
+        (t) => t >= nl.xMin - 1e-9 && t <= nl.xMax + 1e-9
+      );
+      const laneRightEdge: number[] = [];
+      let maxLane = 0;
+      for (const t of rawTicks) {
+        const tsx = worldToScreen(ox + t, y).sx;
+        const label = String(t);
+        const halfW = Math.max(6, label.length * 4.2 + 4);
+        let lane = 0;
+        while (laneRightEdge[lane] !== undefined && tsx - halfW < laneRightEdge[lane] + 6) {
+          lane += 1;
+        }
+        laneRightEdge[lane] = tsx + halfW;
+        if (lane > maxLane) maxLane = lane;
+      }
+      const leftS = worldToScreen(ox + nl.xMin, y);
+      const rightS = worldToScreen(ox + nl.xMax, y);
+      const baseLabelSy = leftS.sy + Math.max(30, 0.44 * zoom);
+      const rowTop = leftS.sy - Math.max(26, 0.38 * zoom + 14);
+      const rowBot = baseLabelSy + maxLane * 16 + 10;
+      minSx = Math.min(minSx, leftS.sx - 14, rightS.sx - 14);
+      maxSx = Math.max(maxSx, leftS.sx + 14, rightS.sx + 14);
+      minSy = Math.min(minSy, rowTop);
+      maxSy = Math.max(maxSy, rowBot);
+
+      const stepWorld = Math.max(gap, (76 + maxLane * 16) / zoom);
+      curY -= stepWorld;
+    }
+
+    if (!Number.isFinite(minSx)) {
+      const s = worldToScreen(ox, oy);
+      return { minSx: s.sx - 40, maxSx: s.sx + 40, minSy: s.sy - 24, maxSy: s.sy + 24 };
+    }
+    return { minSx, maxSx, minSy, maxSy };
+  };
+
+  const findNumberLineAtScreen = (sx: number, sy: number) => {
+    const list = state.numberLines ?? [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const nl = list[i];
+      if (nl.hidden && !showHiddenPreview) continue;
+      const b = getNumberLineScreenBounds(nl);
+      if (sx >= b.minSx && sx <= b.maxSx && sy >= b.minSy && sy <= b.maxSy) {
+        return nl;
+      }
+    }
+    return null;
+  };
+
   const findTargetAtScreen = (
     sx: number,
     sy: number
@@ -788,6 +941,10 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     if (hitCirc) return { type: 'circle', id: hitCirc.id };
     const hitPlot = findPlotAtScreen(sx, sy);
     if (hitPlot) return { type: 'plot', id: hitPlot.id };
+    const hitIneq = findInequalityAtScreen(sx, sy);
+    if (hitIneq) return { type: 'inequality', id: hitIneq.id };
+    const hitNl = findNumberLineAtScreen(sx, sy);
+    if (hitNl) return { type: 'number_line', id: hitNl.id };
     const hitAxis = findAxisAtScreen(sx, sy);
     if (hitAxis) return { type: 'axes', id: hitAxis.ax.id };
     const hitPoly = findPolygonAtScreen(sx, sy);
@@ -1030,21 +1187,22 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     const edgeLblIds = new Set(targets.filter((t) => t.type === 'edgeLabel').map((t) => t.id));
     const axesIds = new Set(targets.filter((t) => t.type === 'axes').map((t) => t.id));
     const plotIds = new Set(targets.filter((t) => t.type === 'plot').map((t) => t.id));
+    const ineqIds = new Set(targets.filter((t) => t.type === 'inequality').map((t) => t.id));
+    const nlIds = new Set(targets.filter((t) => t.type === 'number_line').map((t) => t.id));
 
     if (state.scene3D) {
-      const removedNonDirectEndpoints = new Set(
+      const removedEdgeEndpoints = new Set(
         state.segments
-          .filter((s) => segIds.has(s.id) && !s.id.startsWith('seg3d_'))
-          .map((s) => `${s.from}:${s.to}:${s.kind ?? 'segment'}`)
+          .filter((s) => segIds.has(s.id))
+          .map((s) => `${s.from}:${s.to}`)
       );
       const nextPoints3D = state.scene3D.points.filter((p) => !ptIds.has(p.id));
       const nextEdges3D = state.scene3D.edges.filter((e) => {
         if (ptIds.has(e.from) || ptIds.has(e.to)) return false;
         if (segIds.has(`seg3d_${e.id}`)) return false;
-        const ek = e.kind ?? 'segment';
         if (
-          removedNonDirectEndpoints.has(`${e.from}:${e.to}:${ek}`) ||
-          removedNonDirectEndpoints.has(`${e.to}:${e.from}:${ek}`)
+          removedEdgeEndpoints.has(`${e.from}:${e.to}`) ||
+          removedEdgeEndpoints.has(`${e.to}:${e.from}`)
         ) {
           return false;
         }
@@ -1060,6 +1218,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         ...state,
         labels: state.labels.filter((l) => !lblIds.has(l.id)),
         edgeLabels: (state.edgeLabels ?? []).filter((l) => !edgeLblIds.has(l.id)),
+        inequalities: (state.inequalities ?? []).filter((iq) => !ineqIds.has(iq.id)),
+        numberLines: (state.numberLines ?? []).filter((nl) => !nlIds.has(nl.id)),
       };
       onChangeState(project3DSceneTo2DState(next3D, baseAfter), true);
     } else {
@@ -1139,6 +1299,12 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
           .map((pf) =>
             pf.axesId && axesIds.has(pf.axesId) ? { ...pf, axesId: undefined } : pf
           ),
+        inequalities: (state.inequalities ?? [])
+          .filter((iq) => !ineqIds.has(iq.id))
+          .map((iq) =>
+            iq.axesId && axesIds.has(iq.axesId) ? { ...iq, axesId: undefined } : iq
+          ),
+        numberLines: (state.numberLines ?? []).filter((nl) => !nlIds.has(nl.id)),
       });
     }
 
@@ -1263,6 +1429,29 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       }
       if (hit) found.push({ type: 'plot', id: pl.id });
     }
+    for (const iq of state.inequalities ?? []) {
+      if (iq.hidden && !showHiddenPreview) continue;
+      const ax =
+        (iq.axesId ? (state.axes ?? []).find((a) => a.id === iq.axesId) : undefined) ??
+        state.axes?.[0];
+      if (!ax) continue;
+      const ends = clipLineToBox(iq.a, iq.b, iq.c, ax.xMin, ax.xMax, ax.yMin, ax.yMax);
+      if (ends.length < 2) continue;
+      const w0 = axesMathToWorld(ax, ends[0].x, ends[0].y);
+      const w1 = axesMathToWorld(ax, ends[1].x, ends[1].y);
+      const s0 = worldToScreen(w0.x, w0.y);
+      const s1 = worldToScreen(w1.x, w1.y);
+      if (segmentIntersectsRect(s0.sx, s0.sy, s1.sx, s1.sy, minX, minY, maxX, maxY)) {
+        found.push({ type: 'inequality', id: iq.id });
+      }
+    }
+    for (const nl of state.numberLines ?? []) {
+      if (nl.hidden && !showHiddenPreview) continue;
+      const b = getNumberLineScreenBounds(nl);
+      if (rectIntersectsRect(b.minSx, b.minSy, b.maxSx, b.maxSy, minX, minY, maxX, maxY)) {
+        found.push({ type: 'number_line', id: nl.id });
+      }
+    }
     return found;
   };
 
@@ -1282,6 +1471,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     const movePtIds = new Set<string>();
     const moveLabelIds = new Set<string>();
     const moveAxesIds = new Set<string>();
+    const moveNumberLineIds = new Set<string>();
 
     for (const t of activeSelectedTargets) {
       if (t.type === 'point') movePtIds.add(t.id);
@@ -1306,6 +1496,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         moveLabelIds.add(t.id);
       } else if (t.type === 'axes') {
         moveAxesIds.add(t.id);
+      } else if (t.type === 'number_line') {
+        moveNumberLineIds.add(t.id);
       }
     }
 
@@ -1323,12 +1515,16 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     const initialAxes = (state.axes ?? [])
       .filter((a) => moveAxesIds.has(a.id))
       .map((a) => ({ id: a.id, originX: a.originX, originY: a.originY }));
+    const initialNumberLines = (state.numberLines ?? [])
+      .filter((nl) => moveNumberLineIds.has(nl.id))
+      .map((nl) => ({ id: nl.id, originX: nl.originX ?? 0, originY: nl.originY ?? 0 }));
 
     if (
       initialPoints.length === 0 &&
       initialPoints3D.length === 0 &&
       initialLabels.length === 0 &&
-      initialAxes.length === 0
+      initialAxes.length === 0 &&
+      initialNumberLines.length === 0
     ) {
       return false;
     }
@@ -1349,6 +1545,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       initialPoints3D,
       initialLabels,
       initialAxes,
+      initialNumberLines,
       moved: false,
     });
     return true;
@@ -1368,6 +1565,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       const movePtIds = new Set<string>();
       const moveLabelIds = new Set<string>();
       const moveAxesIds = new Set<string>();
+      const moveNumberLineIds = new Set<string>();
 
       for (const t of activeSelectedTargets) {
         if (t.type === 'point') movePtIds.add(t.id);
@@ -1392,6 +1590,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
           moveLabelIds.add(t.id);
         } else if (t.type === 'axes') {
           moveAxesIds.add(t.id);
+        } else if (t.type === 'number_line') {
+          moveNumberLineIds.add(t.id);
         }
       }
 
@@ -1402,7 +1602,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         const ids3D = new Set(
           state.scene3D.points.filter((p) => movePtIds.has(p.id)).map((p) => p.id)
         );
-        if (ids3D.size === 0 && moveLabelIds.size === 0) return;
+        if (ids3D.size === 0 && moveLabelIds.size === 0 && moveNumberLineIds.size === 0) return;
 
         // Nudge in projected plane: shift x/y of 3D points (keep z)
         const nextPoints3D = state.scene3D.points.map((p) =>
@@ -1418,6 +1618,11 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
           labels: state.labels.map((l) =>
             moveLabelIds.has(l.id) ? { ...l, x: round2(l.x + dx), y: round2(l.y + dy) } : l
           ),
+          numberLines: (state.numberLines ?? []).map((nl) =>
+            moveNumberLineIds.has(nl.id)
+              ? { ...nl, originX: round2((nl.originX ?? 0) + dx), originY: round2((nl.originY ?? 0) + dy) }
+              : nl
+          ),
         };
         onChangeState(project3DSceneTo2DState(next3D, baseAfter), true);
         return;
@@ -1427,7 +1632,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       if (
         freePts.length === 0 &&
         moveLabelIds.size === 0 &&
-        moveAxesIds.size === 0
+        moveAxesIds.size === 0 &&
+        moveNumberLineIds.size === 0
       ) {
         return;
       }
@@ -1457,6 +1663,15 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                   originY: round2(ax.originY + dy),
                 }
               : ax
+          ),
+          numberLines: (state.numberLines ?? []).map((nl) =>
+            moveNumberLineIds.has(nl.id)
+              ? {
+                  ...nl,
+                  originX: round2((nl.originX ?? 0) + dx),
+                  originY: round2((nl.originY ?? 0) + dy),
+                }
+              : nl
           ),
         }),
         true
@@ -1911,53 +2126,38 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         const fromId = draftPointIds[0];
         if (fromId !== targetPointId) {
           if (is3DMode && workingState.scene3D) {
-            const desiredKind =
-              activeTool === 'line'
-                ? 'line'
-                : activeTool === 'ray'
-                ? 'ray'
-                : 'segment';
-            const exists = workingState.scene3D.edges.some((ed) => {
-              const edKind = ed.kind ?? 'segment';
-              if (edKind !== desiredKind) return false;
-              if (desiredKind === 'ray') {
-                return ed.from === fromId && ed.to === targetPointId;
-              }
-              return (
+            const exists = workingState.scene3D.edges.some(
+              (ed) =>
                 (ed.from === fromId && ed.to === targetPointId) ||
                 (ed.from === targetPointId && ed.to === fromId)
-              );
-            });
+            );
             if (!exists) {
               const newEdgeId = `e_${Date.now()}`;
               const newEdge: Tikz3DEdge = {
                 id: newEdgeId,
                 from: fromId,
                 to: targetPointId,
-                visibilityMode:
-                  desiredKind !== 'segment'
-                    ? 'solid'
-                    : activeTool === 'segment_dashed'
-                    ? 'dashed'
-                    : 'auto',
+                visibilityMode: activeTool === 'segment_dashed' ? 'dashed' : 'auto',
                 color:
                   activeTool === 'segment_dashed'
                     ? '#dc2626'
-                    : activeTool === 'vector' || activeTool === 'line' || activeTool === 'ray'
+                    : activeTool === 'vector'
                     ? '#2563eb'
                     : '#0f172a',
                 arrow: activeTool === 'vector' ? '->' : 'none',
                 thickness: 'thick',
-                kind: desiredKind,
+                kind:
+                  activeTool === 'line'
+                    ? 'line'
+                    : activeTool === 'ray'
+                      ? 'ray'
+                      : 'segment',
               };
               const nextEdges3D = [...workingState.scene3D.edges, newEdge];
               const next3D = {
                 ...workingState.scene3D,
                 edges: nextEdges3D,
-                faces:
-                  desiredKind === 'segment'
-                    ? inferFacesFrom3D(workingState.scene3D.points, nextEdges3D)
-                    : workingState.scene3D.faces,
+                faces: inferFacesFrom3D(workingState.scene3D.points, nextEdges3D),
               };
               const projected = project3DSceneTo2DState(next3D, workingState);
               onChangeState(projected);
@@ -3300,7 +3500,27 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       if (hitTarget) {
         captureSvgPointer(e.pointerId);
         handleSelectablePointerDown(e, hitTarget);
-        tryStartMultiMoveDrag(e, hitTarget);
+        if (
+          !tryStartMultiMoveDrag(e, hitTarget) &&
+          hitTarget.type === 'number_line' &&
+          !(e.ctrlKey || e.metaKey)
+        ) {
+          const nl = (state.numberLines ?? []).find((item) => item.id === hitTarget.id);
+          if (nl) {
+            const rawW = screenToWorldRaw(sx, sy);
+            setDragInfo({
+              kind: 'number_line',
+              id: nl.id,
+              startWx: snapValue(rawW.wx),
+              startWy: snapValue(rawW.wy),
+              startOriginX: nl.originX ?? 0,
+              startOriginY: nl.originY ?? 0,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              moved: false,
+            });
+          }
+        }
         return;
       }
     }
@@ -3342,8 +3562,12 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       return;
     }
 
-    // Plot mode: click empty background clears selection
-    if (activeTool === 'plot' && e.target === e.currentTarget && !(e.ctrlKey || e.metaKey)) {
+    // Plot / Inequality / NumberLine mode: click empty background clears selection
+    if (
+      (activeTool === 'plot' || activeTool === 'inequality' || activeTool === 'number_line') &&
+      e.target === e.currentTarget &&
+      !(e.ctrlKey || e.metaKey)
+    ) {
       onSelectTarget(null);
     }
   };
@@ -3489,7 +3713,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         dragInfo.kind === 'axes_unit_y' ||
         dragInfo.kind === 'axes_bound' ||
         dragInfo.kind === 'axes_label' ||
-        dragInfo.kind === 'plot_label') &&
+        dragInfo.kind === 'plot_label' ||
+        dragInfo.kind === 'number_line') &&
       !dragInfo.moved &&
       Math.hypot(e.clientX - dragInfo.startClientX, e.clientY - dragInfo.startClientY) <= 8
     ) {
@@ -3521,11 +3746,18 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         const dx = round2(snappedX - dragInfo.startWx);
         const dy = round2(snappedY - dragInfo.startWy);
         const initLblMap = new Map(dragInfo.initialLabels.map((l) => [l.id, l]));
+        const initNlMap = new Map(dragInfo.initialNumberLines.map((nl) => [nl.id, nl]));
         const baseAfter = {
           ...state,
           labels: state.labels.map((l) => {
             const init = initLblMap.get(l.id);
             return init ? { ...l, x: round2(init.x + dx), y: round2(init.y + dy) } : l;
+          }),
+          numberLines: (state.numberLines ?? []).map((nl) => {
+            const init = initNlMap.get(nl.id);
+            return init
+              ? { ...nl, originX: round2(init.originX + dx), originY: round2(init.originY + dy) }
+              : nl;
           }),
         };
         onChangeState(project3DSceneTo2DState(next3D, baseAfter), false);
@@ -3540,6 +3772,7 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         const initPtMap = new Map(dragInfo.initialPoints.map((p) => [p.id, p]));
         const initLblMap = new Map(dragInfo.initialLabels.map((l) => [l.id, l]));
         const initAxMap = new Map(dragInfo.initialAxes.map((a) => [a.id, a]));
+        const initNlMap = new Map(dragInfo.initialNumberLines.map((nl) => [nl.id, nl]));
 
         onChangeState(
           recomputeConstraints({
@@ -3563,6 +3796,16 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                     originY: round2(init.originY + dy),
                   }
                 : ax;
+            }),
+            numberLines: (state.numberLines ?? []).map((nl) => {
+              const init = initNlMap.get(nl.id);
+              return init
+                ? {
+                    ...nl,
+                    originX: round2(init.originX + dx),
+                    originY: round2(init.originY + dy),
+                  }
+                : nl;
             }),
           }),
           false
@@ -3959,6 +4202,28 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       return;
     }
 
+    if (dragInfo.kind === 'number_line') {
+      const dx = round2(snappedX - dragInfo.startWx);
+      const dy = round2(snappedY - dragInfo.startWy);
+      onChangeState(
+        {
+          ...state,
+          numberLines: (state.numberLines ?? []).map((p) =>
+            p.id === dragInfo.id
+              ? {
+                  ...p,
+                  originX: round2(dragInfo.startOriginX + dx),
+                  originY: round2(dragInfo.startOriginY + dy),
+                }
+              : p
+          ),
+        },
+        false
+      );
+      if (!dragInfo.moved) setDragInfo({ ...dragInfo, moved: true });
+      return;
+    }
+
     if (dragInfo.kind === 'rotate') {
       const curAngle = (Math.atan2(rawW.wy - dragInfo.pivotY, rawW.wx - dragInfo.pivotX) * 180) / Math.PI;
       const delta = curAngle - dragInfo.startAngle;
@@ -4016,7 +4281,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         dragInfo.kind === 'axes_bound' ||
         dragInfo.kind === 'axes_label' ||
         dragInfo.kind === 'plot_label' ||
-        dragInfo.kind === 'inequality_handle'
+        dragInfo.kind === 'inequality_handle' ||
+        dragInfo.kind === 'number_line'
       ) {
         wasMoved = dragInfo.moved;
         if (dragInfo.moved) {
@@ -4413,6 +4679,12 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
     if (activeTool === 'axes') return 'Nhấp lên bảng vẽ để đặt gốc hệ trục tọa độ Oxy';
     if (activeTool === 'label') return 'Nhấp vị trí bất kỳ để chèn nhãn hoặc công thức';
     if (activeTool === 'transform') return 'Kéo tay cầm tròn màu xanh để xoay, hoặc kéo tâm để tịnh tiến';
+    if (activeTool === 'number_line') {
+      return 'Nhập khoảng (vd. [-2; 1), (0; 3]) trong bảng bên trái → chọn phép toán → bấm «Vẽ lên canvas»';
+    }
+    if (activeTool === 'inequality') {
+      return 'Nhập bất phương trình trong bảng bên trái rồi bấm áp dụng để tô miền nghiệm';
+    }
     return null;
   }, [activeTool, draftPointIds.length, draftObject, circleCenterId, measureMode, toolNotice]);
 
@@ -5279,6 +5551,9 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
             ends.length >= 2
               ? toScreen((ends[0].x + ends[1].x) / 2, (ends[0].y + ends[1].y) / 2)
               : null;
+          const isSelected = isTargetSelected('inequality', iq.id);
+          const labelText = formatInequalityLabel(iq);
+          const labelW = Math.max(46, labelText.length * 7 + 12);
           return (
             <g
               key={iq.id}
@@ -5295,6 +5570,20 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                   className="pointer-events-none"
                 />
               )}
+              {isSelected && linePts && (
+                <line
+                  data-editor-ui="true"
+                  x1={linePts[0].sx}
+                  y1={linePts[0].sy}
+                  x2={linePts[1].sx}
+                  y2={linePts[1].sy}
+                  stroke="#93c5fd"
+                  strokeWidth={8}
+                  strokeLinecap="round"
+                  clipPath={clipAttr}
+                  className="pointer-events-none"
+                />
+              )}
               {linePts && (
                 <line
                   x1={linePts[0].sx}
@@ -5303,21 +5592,91 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                   y2={linePts[1].sy}
                   stroke={col}
                   strokeWidth={2}
-                  strokeDasharray={strict ? '6 4' : undefined}
+                  strokeDasharray={strict ? '6 4' : iq.hidden ? '6 4' : undefined}
                   clipPath={clipAttr}
                   className="pointer-events-none"
                 />
               )}
+              {linePts && (
+                <line
+                  data-editor-ui="true"
+                  x1={linePts[0].sx}
+                  y1={linePts[0].sy}
+                  x2={linePts[1].sx}
+                  y2={linePts[1].sy}
+                  stroke="transparent"
+                  strokeWidth={14}
+                  clipPath={clipAttr}
+                  onPointerDown={(e) => {
+                    const forceMarquee =
+                      activeTool === 'select' && e.shiftKey && !e.ctrlKey && !e.metaKey;
+                    if (canSelectDirectly && e.button === 0 && !spacePressed && !forceMarquee) {
+                      e.stopPropagation();
+                      closeEditPanels();
+                      captureSvgPointer(e.pointerId);
+                      handleSelectablePointerDown(e, { type: 'inequality', id: iq.id });
+                    }
+                  }}
+                  onClick={(e) => handleElementLeftClick(e, { type: 'inequality', id: iq.id })}
+                  onDoubleClick={(e) => {
+                    if (e.button !== 0 || spacePressed || is3DMode) return;
+                    e.stopPropagation();
+                    openIneqEditorFor(iq.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openObjectEditUi({ type: 'inequality', id: iq.id }, e.clientX, e.clientY);
+                  }}
+                  className={canSelectDirectly ? 'cursor-pointer' : ''}
+                />
+              )}
               {showLabel && mid && (
-                <text
-                  x={mid.sx + 6}
-                  y={mid.sy - 6}
-                  fill={col}
-                  fontSize={11}
-                  className="pointer-events-none select-none"
+                <g
+                  onPointerDown={(e) => {
+                    const forceMarquee =
+                      activeTool === 'select' && e.shiftKey && !e.ctrlKey && !e.metaKey;
+                    if (canSelectDirectly && e.button === 0 && !spacePressed && !forceMarquee) {
+                      e.stopPropagation();
+                      closeEditPanels();
+                      captureSvgPointer(e.pointerId);
+                      handleSelectablePointerDown(e, { type: 'inequality', id: iq.id });
+                    }
+                  }}
+                  onClick={(e) => handleElementLeftClick(e, { type: 'inequality', id: iq.id })}
+                  onDoubleClick={(e) => {
+                    if (e.button !== 0 || spacePressed || is3DMode) return;
+                    e.stopPropagation();
+                    openIneqEditorFor(iq.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openObjectEditUi({ type: 'inequality', id: iq.id }, e.clientX, e.clientY);
+                  }}
+                  className={canSelectDirectly ? 'cursor-pointer' : ''}
                 >
-                  {formatInequalityLabel(iq)}
-                </text>
+                  <rect
+                    data-editor-ui="true"
+                    x={mid.sx + 2}
+                    y={mid.sy - 19}
+                    width={labelW}
+                    height={18}
+                    rx={4}
+                    fill={isSelected ? 'rgba(147, 197, 253, 0.28)' : 'transparent'}
+                    stroke={isSelected ? '#3b82f6' : 'none'}
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={mid.sx + 6}
+                    y={mid.sy - 6}
+                    fill={col}
+                    fontSize={11}
+                    className="pointer-events-none select-none"
+                  >
+                    {labelText}
+                  </text>
+                </g>
               )}
             </g>
           );
@@ -5755,6 +6114,605 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
                 }}
                 className={canSelectDirectly ? 'cursor-pointer' : ''}
               />
+            </g>
+          );
+        })}
+
+        {/* Number-line set problems (SGK style) */}
+        {(state.numberLines ?? []).map((nl) => {
+          if (nl.hidden && !showHiddenPreview) return null;
+          const gap = nl.rowGap ?? 1.4;
+          const allTicks = collectTicks(nl);
+          const arrowStyle = nl.arrowStyle ?? 'stealth';
+          const arrowOpt = getNumberLineArrowOption(arrowStyle);
+          const showAllNames = nl.showSetNames !== false;
+          const rows: {
+            name: string;
+            intervals: typeof nl.sets[0]['intervals'];
+            color: string;
+            showName: boolean;
+            isResult: boolean;
+          }[] = [];
+          if (nl.displayMode === 'stacked') {
+            for (const s of nl.sets) {
+              rows.push({
+                name: s.name,
+                intervals: s.intervals,
+                color: s.color || '#0f172a',
+                showName: showAllNames && s.showName !== false,
+                isResult: false,
+              });
+            }
+            if (nl.operation !== 'single') {
+              rows.push({
+                name: nl.resultName || defaultResultName(nl.sets, nl.operation),
+                intervals: nl.resultIntervals ?? [],
+                color: '#059669',
+                showName: showAllNames && nl.showResultName !== false,
+                isResult: true,
+              });
+            }
+          } else if (nl.operation === 'single' && nl.sets[0]) {
+            rows.push({
+              name: nl.sets[0].name,
+              intervals: nl.sets[0].intervals,
+              color: nl.sets[0].color || '#0f172a',
+              showName: showAllNames && nl.sets[0].showName !== false,
+              isResult: false,
+            });
+          } else {
+            rows.push({
+              name: nl.resultName || defaultResultName(nl.sets, nl.operation),
+              intervals: nl.resultIntervals ?? [],
+              color: '#059669',
+              showName: showAllNames && nl.showResultName !== false,
+              isResult: true,
+            });
+          }
+
+          const renderArrowHead = (
+            tipX: number,
+            tipY: number,
+            dx: number,
+            dy: number,
+            key: string
+          ) => {
+            const nx = -dy;
+            const ny = dx;
+            if (arrowStyle === 'stealth' || arrowStyle === 'double_stealth') {
+              const w1x = tipX - dx * 14 + nx * 5;
+              const w1y = tipY - dy * 14 + ny * 5;
+              const notchX = tipX - dx * 10.5;
+              const notchY = tipY - dy * 10.5;
+              const w2x = tipX - dx * 14 - nx * 5;
+              const w2y = tipY - dy * 14 - ny * 5;
+              return (
+                <polygon
+                  key={key}
+                  points={`${tipX},${tipY} ${w1x},${w1y} ${notchX},${notchY} ${w2x},${w2y}`}
+                  fill="#0f172a"
+                  stroke="none"
+                />
+              );
+            }
+            if (arrowStyle === 'latex') {
+              const w1x = tipX - dx * 14 + nx * 4.8;
+              const w1y = tipY - dy * 14 + ny * 4.8;
+              const ctrlX = tipX - dx * 11.5;
+              const ctrlY = tipY - dy * 11.5;
+              const w2x = tipX - dx * 14 - nx * 4.8;
+              const w2y = tipY - dy * 14 - ny * 4.8;
+              return (
+                <path
+                  key={key}
+                  d={`M ${tipX} ${tipY} L ${w1x} ${w1y} Q ${ctrlX} ${ctrlY} ${w2x} ${w2y} Z`}
+                  fill="#0f172a"
+                  stroke="none"
+                />
+              );
+            }
+            if (arrowStyle === 'triangle') {
+              const w1x = tipX - dx * 12 + nx * 5.2;
+              const w1y = tipY - dy * 12 + ny * 5.2;
+              const w2x = tipX - dx * 12 - nx * 5.2;
+              const w2y = tipY - dy * 12 - ny * 5.2;
+              return (
+                <polygon
+                  key={key}
+                  points={`${tipX},${tipY} ${w1x},${w1y} ${w2x},${w2y}`}
+                  fill="#0f172a"
+                  stroke="none"
+                />
+              );
+            }
+            if (arrowStyle === 'to') {
+              const w1x = tipX - dx * 10 + nx * 5.5;
+              const w1y = tipY - dy * 10 + ny * 5.5;
+              const c1x = tipX - dx * 4.5 + nx * 1.8;
+              const c1y = tipY - dy * 4.5 + ny * 1.8;
+              const c2x = tipX - dx * 4.5 - nx * 1.8;
+              const c2y = tipY - dy * 4.5 - ny * 1.8;
+              const w2x = tipX - dx * 10 - nx * 5.5;
+              const w2y = tipY - dy * 10 - ny * 5.5;
+              return (
+                <path
+                  key={key}
+                  d={`M ${w1x} ${w1y} Q ${c1x} ${c1y} ${tipX} ${tipY} Q ${c2x} ${c2y} ${w2x} ${w2y}`}
+                  fill="none"
+                  stroke="#0f172a"
+                  strokeWidth={1.85}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              );
+            }
+            if (arrowStyle === 'straight_barb') {
+              const w1x = tipX - dx * 11 + nx * 5.5;
+              const w1y = tipY - dy * 11 + ny * 5.5;
+              const w2x = tipX - dx * 11 - nx * 5.5;
+              const w2y = tipY - dy * 11 - ny * 5.5;
+              return (
+                <polyline
+                  key={key}
+                  points={`${w1x},${w1y} ${tipX},${tipY} ${w2x},${w2y}`}
+                  fill="none"
+                  stroke="#0f172a"
+                  strokeWidth={1.9}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              );
+            }
+            return null;
+          };
+
+          const arrowHeadPx =
+            arrowStyle === 'none'
+              ? 0
+              : arrowStyle === 'to'
+              ? 10
+              : arrowStyle === 'straight_barb'
+              ? 11
+              : arrowStyle === 'triangle'
+              ? 12
+              : 14;
+          const isOpenHead = arrowStyle === 'to' || arrowStyle === 'straight_barb';
+          const hatchHalfW = 0.06;
+          const leftArrowClearWorld = arrowOpt.hasLeftArrow
+            ? (arrowHeadPx + 2) / zoom + hatchHalfW
+            : hatchHalfW;
+          const rightArrowClearWorld = arrowOpt.hasRightArrow
+            ? (arrowHeadPx + 2) / zoom + hatchHalfW
+            : hatchHalfW;
+          const hatchLeftLimit = nl.xMin + leftArrowClearWorld;
+          const hatchRightLimit = nl.xMax - rightArrowClearWorld;
+
+          const ox = nl.originX ?? 0;
+          const oy = nl.originY ?? 0;
+          const isFullResult = (nl.resultDetailMode ?? 'full') === 'full';
+          const secondaryMarkers = isFullResult ? collectSecondarySetMarkers(nl) : [];
+
+          const renderBracketGraphic = (
+            kind: '[' | ']' | '(' | ')',
+            bx: number,
+            by: number,
+            color: string
+          ) => {
+            const halfH = 9.3;
+            let d = '';
+            if (kind === '[') {
+              d = `M ${bx + 3.7} ${by - halfH} L ${bx} ${by - halfH} L ${bx} ${by + halfH} L ${bx + 3.7} ${by + halfH}`;
+            } else if (kind === ']') {
+              d = `M ${bx - 3.7} ${by - halfH} L ${bx} ${by - halfH} L ${bx} ${by + halfH} L ${bx - 3.7} ${by + halfH}`;
+            } else if (kind === '(') {
+              d = `M ${bx + 3.3} ${by - halfH} Q ${bx - 3.3} ${by} ${bx + 3.3} ${by + halfH}`;
+            } else {
+              d = `M ${bx - 3.3} ${by - halfH} Q ${bx + 3.3} ${by} ${bx - 3.3} ${by + halfH}`;
+            }
+            return (
+              <path
+                d={d}
+                fill="none"
+                stroke={color}
+                strokeWidth={1.5}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          };
+
+          // Precompute per-row ticks (individual set shows only its own numbers;
+          // result shows full ticks in 'full' mode or result-only ticks in 'result_only' mode),
+          // collision-free label lanes at size 13, and non-overlapping row Y positions.
+          const rowLayouts = (() => {
+            let curY = oy;
+            return rows.map((row) => {
+              const y = curY;
+              const useFullTicks = row.isResult && isFullResult;
+              const rawTicks = (useFullTicks ? allTicks : collectIntervalTicks(row.intervals)).filter(
+                (t) => t >= nl.xMin - 1e-9 && t <= nl.xMax + 1e-9
+              );
+              const laneRightEdge: number[] = [];
+              const tickPlacements = rawTicks.map((t) => {
+                const sx = worldToScreen(ox + t, y).sx;
+                const label = String(t);
+                const halfW = Math.max(6, label.length * 4.2 + 4);
+                let lane = 0;
+                while (
+                  laneRightEdge[lane] !== undefined &&
+                  sx - halfW < laneRightEdge[lane] + 6
+                ) {
+                  lane += 1;
+                }
+                laneRightEdge[lane] = sx + halfW;
+                return { t, label, sx, lane };
+              });
+              const maxLane = tickPlacements.reduce((m, tp) => Math.max(m, tp.lane), 0);
+              const stepWorld = Math.max(gap, (76 + maxLane * 16) / zoom);
+              curY -= stepWorld;
+              return { row, y, tickPlacements, useFullTicks };
+            });
+          })();
+
+          const canInteractNL = canSelectDirectly;
+          const isNlSelected = isTargetSelected('number_line', nl.id);
+          const nlBounds = isNlSelected ? getNumberLineScreenBounds(nl) : null;
+
+          return (
+            <g
+              key={nl.id}
+              data-number-line={nl.id}
+              data-editor-ui={nl.hidden ? 'true' : undefined}
+              opacity={nl.hidden ? 0.28 : 1}
+              style={{ cursor: canInteractNL ? 'grab' : 'pointer' }}
+              onPointerDown={(e) => {
+                const forceMarquee =
+                  activeTool === 'select' && e.shiftKey && !e.ctrlKey && !e.metaKey;
+                if (e.button !== 0 || spacePressed || forceMarquee || !canInteractNL) return;
+                e.stopPropagation();
+                closeEditPanels();
+                captureSvgPointer(e.pointerId);
+                const nlTarget: SelectableTarget = { type: 'number_line', id: nl.id };
+                handleSelectablePointerDown(e, nlTarget);
+                if (!tryStartMultiMoveDrag(e, nlTarget) && !(e.ctrlKey || e.metaKey)) {
+                  const { sx, sy } = getLocalPointer(e);
+                  const rawW = screenToWorldRaw(sx, sy);
+                  setDragInfo({
+                    kind: 'number_line',
+                    id: nl.id,
+                    startWx: snapValue(rawW.wx),
+                    startWy: snapValue(rawW.wy),
+                    startOriginX: nl.originX ?? 0,
+                    startOriginY: nl.originY ?? 0,
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    moved: false,
+                  });
+                }
+              }}
+              onClick={(e) => handleElementLeftClick(e, { type: 'number_line', id: nl.id })}
+              onDoubleClick={(e) => {
+                if (e.button !== 0 || spacePressed) return;
+                e.stopPropagation();
+                setDragInfo(null);
+                openNumberLineEditorFor(nl.id);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openObjectEditUi({ type: 'number_line', id: nl.id }, e.clientX, e.clientY);
+              }}
+            >
+              {nlBounds && (
+                <rect
+                  data-editor-ui="true"
+                  x={nlBounds.minSx - 4}
+                  y={nlBounds.minSy - 4}
+                  width={nlBounds.maxSx - nlBounds.minSx + 8}
+                  height={nlBounds.maxSy - nlBounds.minSy + 8}
+                  rx={8}
+                  fill="#3b82f6"
+                  fillOpacity={0.04}
+                  stroke="#3b82f6"
+                  strokeWidth={1.5}
+                  strokeDasharray="5 4"
+                  className="pointer-events-none"
+                />
+              )}
+              {rowLayouts.map(({ row, y, tickPlacements, useFullTicks }, rowIdx) => {
+                const leftS = worldToScreen(ox + nl.xMin, y);
+                const rightS = worldToScreen(ox + nl.xMax, y);
+                const axDx = rightS.sx - leftS.sx;
+                const axDy = rightS.sy - leftS.sy;
+                const axLen = Math.hypot(axDx, axDy) || 1;
+                const ux = axDx / axLen;
+                const uy = axDy / axLen;
+
+                const lineStartX = arrowOpt.hasLeftArrow
+                  ? leftS.sx + ux * (isOpenHead ? 1.5 : 10.5)
+                  : leftS.sx;
+                const lineStartY = arrowOpt.hasLeftArrow
+                  ? leftS.sy + uy * (isOpenHead ? 1.5 : 10.5)
+                  : leftS.sy;
+                const lineEndX = arrowOpt.hasRightArrow
+                  ? rightS.sx - ux * (isOpenHead ? 1.5 : 10.5)
+                  : rightS.sx;
+                const lineEndY = arrowOpt.hasRightArrow
+                  ? rightS.sy - uy * (isOpenHead ? 1.5 : 10.5)
+                  : rightS.sy;
+
+                const minHatchSx = leftS.sx + (arrowOpt.hasLeftArrow ? arrowHeadPx + 1.5 : 1);
+                const maxHatchSx = rightS.sx - (arrowOpt.hasRightArrow ? arrowHeadPx + 1.5 : 1);
+                const baseLabelSy = leftS.sy + Math.max(25, 0.38 * zoom);
+
+                const exterior = complementIntervals(row.intervals);
+                const hatches: React.ReactNode[] = [];
+                for (const iv of exterior) {
+                  const a = Number.isFinite(iv.left)
+                    ? Math.max(iv.left + hatchHalfW, hatchLeftLimit)
+                    : hatchLeftLimit;
+                  const b = Number.isFinite(iv.right)
+                    ? Math.min(iv.right - hatchHalfW, hatchRightLimit)
+                    : hatchRightLimit;
+                  if (!(b > a + 0.02)) continue;
+                  const pushHatch = (hx: number, suffix = '') => {
+                    const p1 = worldToScreen(ox + hx - hatchHalfW, y - 0.12);
+                    const p2 = worldToScreen(ox + hx + hatchHalfW, y + 0.12);
+                    if (p1.sx < minHatchSx || p2.sx > maxHatchSx) return;
+                    hatches.push(
+                      <line
+                        key={`h_${rowIdx}_${hx}${suffix}`}
+                        x1={p1.sx}
+                        y1={p1.sy}
+                        x2={p2.sx}
+                        y2={p2.sy}
+                        stroke="#64748b"
+                        strokeWidth={1}
+                      />
+                    );
+                  };
+                  if (b - a < 0.18) {
+                    pushHatch((a + b) / 2);
+                  } else {
+                    let lastX = a;
+                    for (let x = a; x <= b + 1e-6; x += 0.18) {
+                      pushHatch(x);
+                      lastX = x;
+                    }
+                    if (!Number.isFinite(iv.right) && b - lastX > 0.08) {
+                      pushHatch(b, '_end');
+                    }
+                  }
+                }
+                return (
+                  <g key={`${nl.id}_row_${rowIdx}`}>
+                    {/* generous transparent hit target for easy dragging and double-clicking */}
+                    <rect
+                      x={Math.min(leftS.sx, rightS.sx) - 12}
+                      y={Math.min(leftS.sy, rightS.sy) - 24}
+                      width={Math.abs(rightS.sx - leftS.sx) + 24}
+                      height={58}
+                      fill="transparent"
+                    />
+                    {/* axis line */}
+                    <line
+                      x1={lineStartX}
+                      y1={lineStartY}
+                      x2={lineEndX}
+                      y2={lineEndY}
+                      stroke="#0f172a"
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                    />
+                    {/* arrow heads */}
+                    {arrowOpt.hasLeftArrow &&
+                      renderArrowHead(leftS.sx, leftS.sy, -ux, -uy, `arrL_${rowIdx}`)}
+                    {arrowOpt.hasRightArrow &&
+                      renderArrowHead(rightS.sx, rightS.sy, ux, uy, `arrR_${rowIdx}`)}
+                    {hatches}
+                    {tickPlacements.map((tp) => {
+                      const axisPt = worldToScreen(ox + tp.t, y);
+                      const labelY = baseLabelSy + tp.lane * 16;
+                      return (
+                        <g key={`tick_${rowIdx}_${tp.t}`}>
+                          {tp.lane > 0 && (
+                            <line
+                              x1={axisPt.sx}
+                              y1={axisPt.sy}
+                              x2={axisPt.sx}
+                              y2={labelY - 12}
+                              stroke="#94a3b8"
+                              strokeWidth={0.9}
+                              strokeDasharray="2 2"
+                            />
+                          )}
+                          <text
+                            x={tp.sx}
+                            y={labelY}
+                            textAnchor="middle"
+                            fontSize={13}
+                            fontWeight={500}
+                            fill="#1e293b"
+                          >
+                            {tp.label}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {row.intervals.map((iv, ii) => {
+                      const nodes: React.ReactNode[] = [];
+                      const isSingletonIv = (item: typeof iv) =>
+                        Number.isFinite(item.left) &&
+                        Number.isFinite(item.right) &&
+                        Math.abs(item.left - item.right) < 1e-9 &&
+                        item.leftClosed &&
+                        item.rightClosed;
+                      if (isSingletonIv(iv)) {
+                        if (iv.left >= nl.xMin && iv.left <= nl.xMax) {
+                          const p = worldToScreen(ox + iv.left, y);
+                          nodes.push(
+                            <circle
+                              key={`pt_${ii}`}
+                              cx={p.sx}
+                              cy={p.sy}
+                              r={4.5}
+                              fill={row.color}
+                            />
+                          );
+                        }
+                        return <g key={`br_${rowIdx}_${ii}`}>{nodes}</g>;
+                      }
+                      const prevIv = ii > 0 ? row.intervals[ii - 1] : null;
+                      const nextIv = ii < row.intervals.length - 1 ? row.intervals[ii + 1] : null;
+                      const leftShared =
+                        prevIv !== null &&
+                        !isSingletonIv(prevIv) &&
+                        Math.abs(iv.left - prevIv.right) < 1e-9;
+                      const rightShared =
+                        nextIv !== null &&
+                        !isSingletonIv(nextIv) &&
+                        Math.abs(iv.right - nextIv.left) < 1e-9;
+                      if (Number.isFinite(iv.left) && iv.left >= nl.xMin && iv.left <= nl.xMax) {
+                        const p = worldToScreen(ox + iv.left, y);
+                        const bx = p.sx + (leftShared ? 3 : 0);
+                        const brKind: '[' | '(' = iv.leftClosed ? '[' : '(';
+                        nodes.push(
+                          <g
+                            key={`L_${ii}`}
+                            className="cursor-pointer select-none"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const updated = recomputeNumberLineProblem({
+                                ...nl,
+                                sets: nl.sets.map((s) => ({
+                                  ...s,
+                                  intervals: s.intervals.map((x) =>
+                                    Math.abs(x.left - iv.left) < 1e-9 &&
+                                    Math.abs(x.right - iv.right) < 1e-9
+                                      ? { ...x, leftClosed: !x.leftClosed }
+                                      : x
+                                  ),
+                                })),
+                              });
+                              onChangeState(
+                                {
+                                  ...state,
+                                  numberLines: (state.numberLines ?? []).map((p) =>
+                                    p.id === nl.id ? updated : p
+                                  ),
+                                },
+                                true
+                              );
+                            }}
+                          >
+                            <rect
+                              x={bx - 8}
+                              y={p.sy - 16}
+                              width={16}
+                              height={32}
+                              fill="transparent"
+                            />
+                            {renderBracketGraphic(brKind, bx, p.sy, row.color)}
+                          </g>
+                        );
+                      }
+                      if (Number.isFinite(iv.right) && iv.right >= nl.xMin && iv.right <= nl.xMax) {
+                        const p = worldToScreen(ox + iv.right, y);
+                        const bx = p.sx - (rightShared ? 3 : 0);
+                        const brKind: ']' | ')' = iv.rightClosed ? ']' : ')';
+                        nodes.push(
+                          <g
+                            key={`R_${ii}`}
+                            className="cursor-pointer select-none"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const updated = recomputeNumberLineProblem({
+                                ...nl,
+                                sets: nl.sets.map((s) => ({
+                                  ...s,
+                                  intervals: s.intervals.map((x) =>
+                                    Math.abs(x.left - iv.left) < 1e-9 &&
+                                    Math.abs(x.right - iv.right) < 1e-9
+                                      ? { ...x, rightClosed: !x.rightClosed }
+                                      : x
+                                  ),
+                                })),
+                              });
+                              onChangeState(
+                                {
+                                  ...state,
+                                  numberLines: (state.numberLines ?? []).map((p) =>
+                                    p.id === nl.id ? updated : p
+                                  ),
+                                },
+                                true
+                              );
+                            }}
+                          >
+                            <rect
+                              x={bx - 8}
+                              y={p.sy - 16}
+                              width={16}
+                              height={32}
+                              fill="transparent"
+                            />
+                            {renderBracketGraphic(brKind, bx, p.sy, row.color)}
+                          </g>
+                        );
+                      }
+                      return <g key={`br_${rowIdx}_${ii}`}>{nodes}</g>;
+                    })}
+                    {/* In 'full' mode on result row, also draw brackets/dots on excluded/hatched endpoints from input sets */}
+                    {useFullTicks &&
+                      secondaryMarkers.map((m, mi) => {
+                        if (m.x < nl.xMin - 1e-9 || m.x > nl.xMax + 1e-9) return null;
+                        const p = worldToScreen(ox + m.x, y);
+                        if (m.kind === 'singleton') {
+                          return (
+                            <circle
+                              key={`sec_${rowIdx}_${mi}`}
+                              cx={p.sx}
+                              cy={p.sy}
+                              r={4}
+                              fill="#ffffff"
+                              stroke="#475569"
+                              strokeWidth={1.6}
+                            />
+                          );
+                        }
+                        const brKind: '[' | '(' | ']' | ')' =
+                          m.kind === 'left_closed'
+                            ? '['
+                            : m.kind === 'left_open'
+                            ? '('
+                            : m.kind === 'right_closed'
+                            ? ']'
+                            : ')';
+                        const shift =
+                          m.sharedSide === 'right' ? 3 : m.sharedSide === 'left' ? -3 : 0;
+                        return (
+                          <g key={`sec_${rowIdx}_${mi}`}>
+                            {renderBracketGraphic(brKind, p.sx + shift, p.sy, '#475569')}
+                          </g>
+                        );
+                      })}
+                    {/* set name (optional) */}
+                    {row.showName && row.name.trim() && (
+                      <text
+                        x={leftS.sx}
+                        y={leftS.sy - Math.max(24, 0.38 * zoom)}
+                        fontSize={13}
+                        fontWeight={600}
+                        fill={row.color}
+                      >
+                        {row.name}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
             </g>
           );
         })}
@@ -6682,163 +7640,265 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
       </svg>
 
       {/* 3D Spatial Mode HUD */}
-      {is3DMode && state.scene3D && isPanel3DOpen && (
-        <Panel3D
-          scene3D={state.scene3D}
-          placeZ={placeZ}
-          onChangePlaceZ={setPlaceZ}
-          onOrbitChange={(yawDeg, pitchDeg, recordHistory = false) => {
-            if (!state.scene3D) return;
-            const next3D = { ...state.scene3D, yawDeg, pitchDeg };
-            onChangeState(project3DSceneTo2DState(next3D, state), recordHistory);
-          }}
-          onResetOrbit={() => {
-            if (!state.scene3D) return;
-            const next3D = { ...state.scene3D, yawDeg: 0, pitchDeg: 0 };
-            onChangeState(project3DSceneTo2DState(next3D, state), true);
-          }}
-          onSpawnPreset={(key) => {
-            onSpawn3DPreset?.(key);
-          }}
-          onClose={() => setIsPanel3DOpen(false)}
-        />
+      {is3DMode && state.scene3D && (
+        isPanel3DOpen ? (
+          <Panel3D
+            scene3D={state.scene3D}
+            placeZ={placeZ}
+            onChangePlaceZ={setPlaceZ}
+            onOrbitChange={(yawDeg, pitchDeg, recordHistory = false) => {
+              if (!state.scene3D) return;
+              const next3D = { ...state.scene3D, yawDeg, pitchDeg };
+              onChangeState(project3DSceneTo2DState(next3D, state), recordHistory);
+            }}
+            onResetOrbit={() => {
+              if (!state.scene3D) return;
+              const next3D = { ...state.scene3D, yawDeg: 0, pitchDeg: 0 };
+              onChangeState(project3DSceneTo2DState(next3D, state), true);
+            }}
+            onSpawnPreset={(key) => {
+              onSpawn3DPreset?.(key);
+            }}
+            onClose={() => setIsPanel3DOpen(false)}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIsPanel3DOpen(true)}
+            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer"
+          >
+            <Box className="w-3.5 h-3.5 text-blue-600" />
+            <span>Mở bảng 3D</span>
+          </button>
+        )
       )}
 
       {/* Transform Controls Overlay (2D Mode) */}
-      {!is3DMode && activeTool === 'transform' && isTransformPanelOpen && (
-        <TransformPanel
-          state={state}
-          angleDeg={transformAngle}
-          translateX={transformDx}
-          translateY={transformDy}
-          mode={transformMode}
-          onChangeMode={(nextMode) => {
-            setTransformMode(nextMode);
-            if (nextMode === 'bake') {
-              setTransformBase(state);
+      {!is3DMode && activeTool === 'transform' && (
+        isTransformPanelOpen ? (
+          <TransformPanel
+            state={state}
+            angleDeg={transformAngle}
+            translateX={transformDx}
+            translateY={transformDy}
+            mode={transformMode}
+            onChangeMode={(nextMode) => {
+              setTransformMode(nextMode);
+              if (nextMode === 'bake') {
+                setTransformBase(state);
+                setTransformAngle(0);
+                setTransformDx(0);
+                setTransformDy(0);
+                onChangeState(
+                  {
+                    ...state,
+                    transform: {
+                      mode: 'bake',
+                      rotateDeg: 0,
+                      translateX: 0,
+                      translateY: 0,
+                      pivotX: centroid.x,
+                      pivotY: centroid.y,
+                    },
+                  },
+                  false
+                );
+              } else {
+                applyTransformValues(transformAngle, transformDx, transformDy, 'scope');
+              }
+            }}
+            onChangeAngle={(deg) => {
+              setTransformAngle(deg);
+              applyTransformValues(deg, transformDx, transformDy, transformMode);
+            }}
+            onChangeTranslate={(dx, dy) => {
+              setTransformDx(dx);
+              setTransformDy(dy);
+              applyTransformValues(transformAngle, dx, dy, transformMode);
+            }}
+            onCommitBake={() => {
+              if (transformMode === 'scope') {
+                applyTransformValues(transformAngle, transformDx, transformDy, 'scope', true);
+              } else {
+                setTransformBase(state);
+                setTransformAngle(0);
+                setTransformDx(0);
+                setTransformDy(0);
+                onChangeState(
+                  {
+                    ...state,
+                    transform: {
+                      mode: 'bake',
+                      rotateDeg: 0,
+                      translateX: 0,
+                      translateY: 0,
+                      pivotX: centroid.x,
+                      pivotY: centroid.y,
+                    },
+                  },
+                  true
+                );
+              }
+            }}
+            onResetTransform={() => {
+              if (transformBase) {
+                onChangeState(
+                  {
+                    ...transformBase,
+                    transform: {
+                      mode: transformMode,
+                      rotateDeg: 0,
+                      translateX: 0,
+                      translateY: 0,
+                      pivotX: centroid.x,
+                      pivotY: centroid.y,
+                    },
+                  },
+                  false
+                );
+              }
               setTransformAngle(0);
               setTransformDx(0);
               setTransformDy(0);
-              onChangeState(
-                {
-                  ...state,
-                  transform: {
-                    mode: 'bake',
-                    rotateDeg: 0,
-                    translateX: 0,
-                    translateY: 0,
-                    pivotX: centroid.x,
-                    pivotY: centroid.y,
-                  },
-                },
-                false
-              );
-            } else {
-              applyTransformValues(transformAngle, transformDx, transformDy, 'scope');
-            }
-          }}
-          onChangeAngle={(deg) => {
-            setTransformAngle(deg);
-            applyTransformValues(deg, transformDx, transformDy, transformMode);
-          }}
-          onChangeTranslate={(dx, dy) => {
-            setTransformDx(dx);
-            setTransformDy(dy);
-            applyTransformValues(transformAngle, dx, dy, transformMode);
-          }}
-          onCommitBake={() => {
-            if (transformMode === 'scope') {
-              applyTransformValues(transformAngle, transformDx, transformDy, 'scope', true);
-            } else {
-              setTransformBase(state);
-              setTransformAngle(0);
-              setTransformDx(0);
-              setTransformDy(0);
-              onChangeState(
-                {
-                  ...state,
-                  transform: {
-                    mode: 'bake',
-                    rotateDeg: 0,
-                    translateX: 0,
-                    translateY: 0,
-                    pivotX: centroid.x,
-                    pivotY: centroid.y,
-                  },
-                },
-                true
-              );
-            }
-          }}
-          onResetTransform={() => {
-            if (transformBase) {
-              onChangeState(
-                {
-                  ...transformBase,
-                  transform: {
-                    mode: transformMode,
-                    rotateDeg: 0,
-                    translateX: 0,
-                    translateY: 0,
-                    pivotX: centroid.x,
-                    pivotY: centroid.y,
-                  },
-                },
-                false
-              );
-            }
-            setTransformAngle(0);
-            setTransformDx(0);
-            setTransformDy(0);
-          }}
-          onClose={() => {
-            setIsTransformPanelOpen(false);
-            if (activeTool === 'transform') onSelectTool('select');
-          }}
-        />
+            }}
+            onClose={() => {
+              setIsTransformPanelOpen(false);
+              if (activeTool === 'transform') onSelectTool('select');
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIsTransformPanelOpen(true)}
+            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer"
+          >
+            <RotateCw className="w-3.5 h-3.5 text-blue-600" />
+            <span>Mở bảng xoay</span>
+          </button>
+        )
       )}
 
       {/* Function Plot Panel Overlay (2D / Plot Mode) */}
-      {!is3DMode && (activeTool === 'plot' || isPlotMode) && activeTool === 'plot' && isPlotPanelOpen && (
-        <FunctionPlotPanel
-          state={state}
-          onChangeState={onChangeState}
-          editingPlotId={editingPlotId}
-          onChangeEditingPlotId={setEditingPlotId}
-          onStartPlotPointPerp={() => {
-            setIsPlotPanelOpen(false);
-            onSelectTool('plot_point_perp');
-          }}
-          onClose={() => {
-            setEditingPlotId(null);
-            setIsPlotPanelOpen(false);
-            if (activeTool === 'plot') onSelectTool('select');
-          }}
-        />
+      {!is3DMode && (activeTool === 'plot' || isPlotMode) && (
+        activeTool === 'plot' && isPlotPanelOpen ? (
+          <FunctionPlotPanel
+            state={state}
+            onChangeState={onChangeState}
+            editingPlotId={editingPlotId}
+            onChangeEditingPlotId={setEditingPlotId}
+            onStartPlotPointPerp={() => {
+              setIsPlotPanelOpen(false);
+              onSelectTool('plot_point_perp');
+            }}
+            onClose={() => {
+              setEditingPlotId(null);
+              setIsPlotPanelOpen(false);
+              if (activeTool === 'plot') onSelectTool('select');
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setEditingPlotId(null);
+              onSelectTool('plot');
+              setIsPlotPanelOpen(true);
+            }}
+            className={`absolute ${
+              toolHint && activeTool !== 'transform' ? 'top-14' : 'top-3'
+            } left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer`}
+          >
+            <LineChart className="w-3.5 h-3.5 text-blue-600" />
+            <span>Mở bảng đồ thị</span>
+          </button>
+        )
       )}
 
       {/* Inequality solution-region panel */}
-      {!is3DMode && activeTool === 'inequality' && isIneqPanelOpen && (
-        <InequalityPanel
-          state={state}
-          onChangeState={onChangeState}
-          editingId={editingIneqId}
-          onChangeEditingId={setEditingIneqId}
-          onClose={() => {
-            setEditingIneqId(null);
-            setIsIneqPanelOpen(false);
-            onSelectTool('select');
-          }}
-        />
+      {!is3DMode && activeTool === 'inequality' && (
+        isIneqPanelOpen ? (
+          <InequalityPanel
+            state={state}
+            onChangeState={onChangeState}
+            editingId={editingIneqId}
+            onChangeEditingId={setEditingIneqId}
+            onClose={() => {
+              setEditingIneqId(null);
+              setIsIneqPanelOpen(false);
+              onSelectTool('select');
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setIsIneqPanelOpen(true);
+              onSelectTool('inequality');
+            }}
+            className={`absolute ${
+              toolHint ? 'top-14' : 'top-3'
+            } left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer`}
+          >
+            <Shapes className="w-3.5 h-3.5 text-blue-600" />
+            <span>Mở bảng miền nghiệm BPT</span>
+          </button>
+        )
       )}
 
-      {/* 2D Basic Shapes Overlay (2D Phẳng Mode) */}
-      {!is3DMode && !isPlotMode && activeTool !== 'transform' && activeTool !== 'plot' && isPanel2DOpen && (
-        <Panel2D
-          activeTool={activeTool}
-          onSelectTool={onSelectTool}
-          onClose={() => setIsPanel2DOpen(false)}
-        />
+      {/* Number-line set operations panel */}
+      {!is3DMode && activeTool === 'number_line' && (
+        isNumberLinePanelOpen ? (
+          <NumberLinePanel
+            state={state}
+            onChangeState={onChangeState}
+            editingId={editingNumberLineId}
+            onChangeEditingId={setEditingNumberLineId}
+            onClose={() => {
+              setEditingNumberLineId(null);
+              setIsNumberLinePanelOpen(false);
+              onSelectTool('select');
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setIsNumberLinePanelOpen(true);
+              onSelectTool('number_line');
+            }}
+            className={`absolute ${
+              toolHint ? 'top-14' : 'top-3'
+            } left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer`}
+          >
+            <Ruler className="w-3.5 h-3.5 text-blue-600" />
+            <span>Mở bảng Trục số & Tập hợp</span>
+          </button>
+        )
+      )}
+
+      {/* 2D Basic Shapes Overlay (2D Phẳng Mode) — hide when specialized panels are open */}
+      {!is3DMode &&
+        !isPlotMode &&
+        activeTool !== 'transform' &&
+        activeTool !== 'plot' &&
+        activeTool !== 'inequality' &&
+        activeTool !== 'number_line' && (
+        isPanel2DOpen ? (
+          <Panel2D
+            activeTool={activeTool}
+            onSelectTool={onSelectTool}
+            onClose={() => setIsPanel2DOpen(false)}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIsPanel2DOpen(true)}
+            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white/95 backdrop-blur-sm border border-slate-200 hover:border-blue-300 rounded-lg shadow-sm text-xs font-medium text-slate-700 hover:text-blue-700 transition-colors cursor-pointer"
+          >
+            <Shapes className="w-3.5 h-3.5 text-blue-600" />
+            <span>Mở hình cơ bản 2D</span>
+          </button>
+        )
       )}
 
       {/* Active Tool Guidance / Close Polygon CTA / Measure Mode Switcher */}
@@ -6849,6 +7909,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
               ? 'bottom-4 right-3'
               : !isPlotMode && isPanel2DOpen
               ? 'top-3 left-3 md:left-[296px]'
+              : !isPlotMode && !isPanel2DOpen
+              ? 'top-14 left-3'
               : 'top-3 left-3'
           } flex items-center gap-2.5 bg-white/95 backdrop-blur-sm border ${
             toolNotice ? 'border-amber-300 text-amber-800' : 'border-slate-200 text-slate-700'
@@ -7657,6 +8719,49 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
         );
       })()}
 
+      {/* Top-Right Zoom & Coordinates Readout */}
+      <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10">
+        <div className="px-2.5 py-1 bg-white/90 backdrop-blur-sm border border-slate-200 rounded-lg text-[11px] font-mono tabular-nums text-slate-600 shadow-xs">
+          ({formatNum(cursorWorld.x)}, {formatNum(cursorWorld.y)})
+        </div>
+
+        <div className="flex items-center bg-white/90 backdrop-blur-sm border border-slate-200 rounded-lg shadow-xs overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(20, z / 1.2))}
+            title="Thu nhỏ"
+            aria-label="Thu nhỏ"
+            className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="px-1.5 text-[11px] font-mono tabular-nums text-slate-700 border-x border-slate-200">
+            {Math.round((zoom / 64) * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(180, z * 1.2))}
+            title="Phóng to"
+            aria-label="Phóng to"
+            className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(64);
+              setPan({ x: 0, y: 0 });
+            }}
+            title="Đặt lại góc nhìn"
+            aria-label="Đặt lại góc nhìn"
+            className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 border-l border-slate-200 cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
       {/* Selected Object Inspector Panel (opened on right-click, closed on left-click/Close) */}
       {(activeSelectedTargets.length > 0 || selection) && isInspectorOpen && (
         <InspectorPanel
@@ -7664,7 +8769,10 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
           selection={selection}
           selectedTargets={activeSelectedTargets}
           leftOffsetClass={
-            !is3DMode && activeTool === 'plot' && isPlotPanelOpen
+            !is3DMode &&
+            ((activeTool === 'plot' && isPlotPanelOpen) ||
+              (activeTool === 'inequality' && isIneqPanelOpen) ||
+              (activeTool === 'number_line' && isNumberLinePanelOpen))
               ? 'left-4 md:left-[344px]'
               : is3DMode && state.scene3D && isPanel3DOpen
               ? 'left-4 md:left-[312px]'
@@ -7678,6 +8786,8 @@ export const InteractiveCanvas: React.FC<InteractiveCanvasProps> = ({
           }}
           onUpdateState={(updater) => onChangeState(updater(state), true)}
           onDeleteSelection={handleDeleteSelection}
+          onEditInequality={(id) => openIneqEditorFor(id)}
+          onEditNumberLine={(id) => openNumberLineEditorFor(id)}
         />
       )}
 

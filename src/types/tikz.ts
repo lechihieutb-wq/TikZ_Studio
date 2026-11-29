@@ -49,6 +49,7 @@ export type DrawingTool =
   | 'plot'
   | 'plot_point_perp'
   | 'inequality'
+  | 'number_line'
   | 'label'
   | 'perpendicular'
   | 'parallel'
@@ -68,7 +69,8 @@ export type SelectableTarget =
   | { type: 'edgeLabel'; id: string }
   | { type: 'axes'; id: string }
   | { type: 'plot'; id: string }
-  | { type: 'inequality'; id: string };
+  | { type: 'inequality'; id: string }
+  | { type: 'number_line'; id: string };
 
 export type SelectionTarget = SelectableTarget | null;
 
@@ -368,6 +370,7 @@ export interface Tikz3DEdge {
   color: string;
   arrow?: SegmentArrow;
   thickness?: SegmentThickness;
+  /** Match 2D: infinite line / ray / segment when projecting to canvas */
   kind?: SegmentKind;
   hidden?: boolean;
 }
@@ -387,6 +390,75 @@ export interface Tikz3DScene {
   baseVx: { x: number; y: number };
   baseVy: { x: number; y: number };
   baseVz: { x: number; y: number };
+}
+
+/** One interval/ray/segment on the real line. Infinity endpoints use ±Infinity. */
+export interface NumberLineInterval {
+  left: number;
+  leftClosed: boolean;
+  right: number;
+  rightClosed: boolean;
+}
+
+export type NumberLineOperation =
+  | 'single'
+  | 'intersection'
+  | 'union'
+  | 'difference'
+  | 'difference_ba'
+  | 'complement'
+  | 'complement_b'
+  | 'sym_diff';
+
+export type NumberLineDisplayMode = 'stacked' | 'merged';
+
+export type NumberLineArrowStyle =
+  | 'stealth'
+  | 'latex'
+  | 'triangle'
+  | 'to'
+  | 'straight_barb'
+  | 'double_stealth'
+  | 'none';
+
+/** A named set made of one or more intervals (union of pieces). */
+export interface NumberLineSet {
+  id: string;
+  name: string; // "A", "B", …
+  intervals: NumberLineInterval[];
+  color?: string;
+  showName?: boolean;
+}
+
+/**
+ * Number-line set problem (SGK Toán 10 style):
+ * stacked = one axis per set + result; merged = all on one axis.
+ */
+export interface TikzNumberLineProblem {
+  id: string;
+  sets: NumberLineSet[];
+  operation: NumberLineOperation;
+  /** Result set name, e.g. "A ∩ B" */
+  resultName?: string;
+  resultIntervals?: NumberLineInterval[];
+  displayMode: NumberLineDisplayMode;
+  /** Arrow tip style for the number line axis */
+  arrowStyle?: NumberLineArrowStyle;
+  /** Whether set names (A, B, result) are visible */
+  showSetNames?: boolean;
+  /** Whether the result row name is visible */
+  showResultName?: boolean;
+  /** Result detail display: 'full' shows all numbers & excluded brackets; 'result_only' hides unrelated numbers */
+  resultDetailMode?: 'full' | 'result_only';
+  /** Position offset in world units (for dragging on canvas) */
+  originX?: number;
+  originY?: number;
+  /** Visible axis range (finite ticks) */
+  xMin: number;
+  xMax: number;
+  /** Vertical spacing between stacked axes (world units) */
+  rowGap?: number;
+  hidden?: boolean;
 }
 
 export interface TikzSceneState {
@@ -410,5 +482,7 @@ export interface TikzSceneState {
   /** Linear inequalities ax+by+c ? 0 for solution-region shading (systems supported) */
   inequalities?: TikzInequality[];
   variationTables?: TikzVariationTable[];
+  /** Number-line set problems (intersection, union, difference, complement) */
+  numberLines?: TikzNumberLineProblem[];
   scene3D?: Tikz3DScene;
 }

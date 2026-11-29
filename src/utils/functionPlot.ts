@@ -202,8 +202,7 @@ export function sampleFunctionPlot(
       return {
         normExpr,
         tikzExpr: '',
-        branches: [],
-        verticalAsymptotes: [],
+        branches: [], verticalAsymptotes: [],
         horizontalAsymptotes: [],
         obliqueAsymptotes: [],
         error: `Biểu thức chứa ký tự/hàm chưa hỗ trợ: "${stripped}"`,
